@@ -85,9 +85,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: QR_Sklad/web/package-lock.json
-      - name: Install locked dependencies
-        run: npm ci
+      - name: Install web dependencies
+        run: npm install --no-audit --no-fund
       - name: Build
         run: npm run build
