@@ -103,7 +103,7 @@ jobs:
           echo "Source counts (products:stock_events:migrations): $source_counts"
           echo "Restored counts (products:stock_events:migrations): $restored_counts"
           test "$source_counts" = "$restored_counts"
-          test "$restored_counts" = *":35"
+          [[ "$restored_counts" == *":35" ]]
           echo "Isolated restore drill passed; products/events/migration-ledger counts match."
 
 
