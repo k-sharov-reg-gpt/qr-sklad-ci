@@ -1,0 +1,4728 @@
+# QR-Склад OpenAPI — статус документа
+#
+# Контракт API проверен на документальном baseline commit c4ff6232921ec4a0fea935cd9479ea64617072ed.
+# Актуальная последовательность PostgreSQL: migrations 0001–0035 включительно; опубликованные миграции неизменяемы, следующие изменения схемы — только через 0036+.
+#
+# CI push run #1566 на указанном HEAD завершился успешно: 5/5 jobs.
+# https://github.com/k-sharov-reg-gpt/marketplace-cards-/actions/runs/48970538812
+#
+# Этот CI проверяет контракт OpenAPI ↔ runtime routes и тестовые сценарии; он не является staging или production verification.
+# Staging-проверка ролей БД не запускалась. Проект не следует считать production-ready.
+#
+# Исторические сведения о старых миграциях, CI-запусках и статусах ниже по истории разработки не являются текущим baseline.
+# ---
+openapi: 3.1.0
+info:
+  title: QR-Sklad API
+  version: 0.1.0
+  description: >
+    Warehouse operations API. Actor identity, roles and idempotency scope are
+    derived from the server-side bearer session, never from request JSON.
+servers:
+  - url: https://qr-sklad.example.invalid
+security:
+  - bearerAuth: []
+paths:
+  /health/live:
+    get:
+      security: []
+      summary: Process liveness
+      responses:
+        "200":
+          description: "Process is alive"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /health/ready:
+    get:
+      security: []
+      summary: Database readiness
+      responses:
+        "200":
+          description: "Database is reachable"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+  /v1/auth/login:
+    post:
+      security: []
+      summary: Create an opaque bearer session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login, password]
+              properties:
+                login: { type: string, maxLength: 256 }
+                password: { type: string, minLength: 12, maxLength: 1024, format: password }
+      responses:
+        "200":
+          description: "Bearer token; shown only once"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionResponse"
+        "401":
+          description: "Invalid credentials"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "429":
+          description: "Login throttled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/auth/logout:
+    post:
+      summary: Revoke current session
+      responses:
+        "200":
+          description: "Session revoked"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogoutResponse"
+  /v1/auth/me:
+    get:
+      summary: Current authenticated principal and permissions
+      responses:
+        "200":
+          description: "Auth context"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthPrincipalResponse"
+  /v1/emergency-paper-forms:
+    get:
+      summary: List numbered emergency paper forms, voids and late registrations
+      responses:
+        "200":
+          description: "Paper form register"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperFormListResponse"
+    post:
+      summary: Issue the next unique numbered paper form to an active user
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["issued_to","reason"],"properties":{"issued_to":{"type":"string","format":"uuid"},"reason":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Numbered form issued"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/emergency-paper-forms/lookup:
+    get:
+      summary: Resolve a printed emergency form number to its internal ID for late registration
+      parameters:
+        - in: query
+          name: form_number
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: "Minimal form identity (id, form_number, status only)"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaperFormLookupResponse"
+        "400":
+          description: "Invalid or ambiguous form number"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "emergency.paper.register permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Paper form not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/emergency-paper-forms/{form_id}/void:
+    post:
+      summary: Void an unused paper form without reusing its number
+      parameters:
+        - in: path
+          name: form_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["reason"],"properties":{"reason":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Form voided and retained in the register"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/emergency-paper-forms/{form_id}/entries:
+    post:
+      summary: Link a late paper record to a verified stock event and preserve actual and registration times
+      parameters:
+        - in: path
+          name: form_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["stock_event_id","recipient_user_id","occurred_at","operation_type","purpose","basis","recipient_confirmed_at","source_reference","lines"],"properties":{"stock_event_id":{"type":"string","format":"uuid"},"recipient_user_id":{"type":"string","format":"uuid"},"project_id":{"type":["string","null"],"format":"uuid"},"occurred_at":{"type":"string","format":"date-time"},"operation_type":{"type":"string"},"purpose":{"type":"string"},"basis":{"type":"string"},"recipient_confirmed_at":{"type":"string","format":"date-time"},"source_reference":{"type":"string"},"lines":{"type":"array","items":{"type":"object","required":["product_id","quantity"],"properties":{"product_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"from_location_id":{"type":["string","null"],"format":"uuid"},"to_location_id":{"type":["string","null"],"format":"uuid"},"notes":{"type":"string","default":""}},"additionalProperties":false}}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Paper operation reconciled with physical stock event"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/stock-holds:
+    get:
+      summary: List partial disputed-stock holds and inspection decisions
+      responses:
+        "200":
+          description: "Hold register"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockHoldListResponse"
+        "403":
+          description: "stock.hold.manage, stock.hold.inspect, or stock.hold.dispose permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Hold only the disputed quantity while the remaining confirmed stock stays usable
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["stock_balance_id","quantity","source_type","reason"],"properties":{"stock_balance_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"source_type":{"type":"string"},"source_ref":{"type":["string","null"]},"reason":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Partial stock hold created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/stock-holds/{hold_id}/dispose:
+    post:
+      summary: Physically write off rejected held quantity with a stock event and movement
+      parameters:
+        - in: path
+          name: hold_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["reason"],"properties":{"reason":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Rejected hold disposed through a write-off movement"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/stock-holds/{hold_id}/inspection:
+    post:
+      summary: Inspect a hold and release it or keep it rejected and unavailable
+      parameters:
+        - in: path
+          name: hold_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["decision","notes"],"properties":{"decision":{"type":"string"},"notes":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Inspection decision recorded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/stock:
+    get:
+      summary: Keyset-paginated stock balances
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - in: query
+          name: after
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Stock page and next cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockPageResponse"
+  /v1/stock/receipts:
+    post:
+      summary: Receive physical stock
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id, location_id, quantity]
+              properties:
+                product_id: { type: string, format: uuid }
+                location_id: { type: string, format: uuid }
+                lot_id: { type: [string, "null"], format: uuid }
+                quantity: { type: string, pattern: "^[0-9]+(\\.[0-9]{1,6})?$" }
+                quality_status: { type: string }
+                section_code: { type: string }
+      responses:
+        "200":
+          description: "Receipt committed or replayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "409":
+          description: "Domain or idempotency conflict"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/reservations:
+    get:
+      summary: List reservations with total and remaining quantities
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [active, partially_fulfilled, fulfilled, released, cancelled] }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - in: query
+          name: after
+          description: Reservation UUID cursor from next_cursor
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Reservation queue; requires stock.read or stock.reserve"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservationListResponse"
+        "400":
+          description: "Invalid status, limit, or cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "stock.read or stock.reserve permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Reserve available stock
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stock_balance_id, quantity, purpose_type]
+              properties:
+                stock_balance_id: { type: string, format: uuid }
+                quantity: { type: string }
+                purpose_type: { type: string }
+                purpose_ref: { type: [string, "null"] }
+      responses:
+        "200":
+          description: "Reservation committed or replayed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/reservations/{reservation_id}:
+    get:
+      summary: Read reservation header and lines with remaining quantities
+      parameters:
+        - $ref: "#/components/parameters/ReservationId"
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - in: query
+          name: after_line_no
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: "Reservation and paginated line details; requires stock.read or stock.reserve"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReservationDetailResponse"
+        "400":
+          description: "Invalid reservation ID or line cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "stock.read or stock.reserve permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Reservation not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/reservations/{reservation_id}/release:
+    post:
+      summary: Release reservation quantity
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/ReservationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["quantity"],"properties":{"line_id":{"type":["string","null"],"format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Quantity released"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/reservations/{reservation_id}/fulfil:
+    post:
+      summary: Fulfil reservation quantity
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/ReservationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["quantity"],"properties":{"line_id":{"type":["string","null"],"format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Quantity fulfilled"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/transfers:
+    get:
+      summary: List transfers with dispatch and receipt progress
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [draft, dispatched, partially_received, received, cancelled] }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - in: query
+          name: after
+          description: Transfer UUID cursor from next_cursor
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Transfer queue; requires stock.read or transfer.manage"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferListResponse"
+        "400":
+          description: "Invalid status, limit, or cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "stock.read or transfer.manage permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Create a draft transfer
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["source_location_id","destination_location_id","transit_location_id","lines"],"properties":{"source_location_id":{"type":"string","format":"uuid"},"destination_location_id":{"type":"string","format":"uuid"},"transit_location_id":{"type":"string","format":"uuid"},"lines":{"type":"array","items":{"type":"object","required":["product_id","source_balance_id","quantity"],"properties":{"product_id":{"type":"string","format":"uuid"},"source_balance_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"}},"additionalProperties":false}}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Draft created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/transfers/{transfer_id}:
+    get:
+      summary: Read transfer header and line-level planned, dispatched and received quantities
+      parameters:
+        - $ref: "#/components/parameters/TransferId"
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - in: query
+          name: after_line_no
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: "Transfer and paginated line details, including quantity remaining in transit"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransferDetailResponse"
+        "400":
+          description: "Invalid transfer ID or line cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "stock.read or transfer.manage permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Transfer not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/transfers/{transfer_id}/cancel:
+    post:
+      summary: Cancel a draft transfer without physical stock movement
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/TransferId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "200":
+          description: "Draft cancelled without stock movement"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+        "409":
+          description: "Transfer is no longer a draft"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/transfers/{transfer_id}/lines/{line_id}/reverse:
+    post:
+      summary: Record a separate reverse physical movement for received stock
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/TransferId"
+        - in: path
+          name: line_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [quantity, reason]
+              properties:
+                quantity: { type: string }
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "200":
+          description: "Reverse physical movement committed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+        "409":
+          description: "Destination quantity unavailable or already reversed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/transfers/{transfer_id}/dispatch:
+    post:
+      summary: Dispatch transfer
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/TransferId"
+      responses:
+        "200":
+          description: "Transfer dispatched"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/transfers/{transfer_id}/receive:
+    post:
+      summary: Receive full or partial transfer
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/TransferId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["receipts"],"properties":{"receipts":{"type":"array","items":{"type":"object","required":["line_id","quantity"],"properties":{"line_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"}},"additionalProperties":false}}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Transfer receipt committed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/workshop/issues:
+    post:
+      summary: Issue parts to an external workshop using the custody ledger
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [workshop_ref, lines]
+              properties:
+                workshop_ref: { type: string, minLength: 1 }
+                purpose_ref: { type: [string, "null"] }
+                expected_return_at: { type: [string, "null"], format: date-time }
+                lines: { type: array, minItems: 1, items: { type: object } }
+      responses:
+        "200":
+          description: "Workshop issue recorded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/workshop/{custody_id}/returns:
+    post:
+      summary: Record a full or partial return from an external workshop
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CustodyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [line_id, quantity, condition]
+              properties:
+                line_id: { type: string, format: uuid }
+                quantity: { type: string }
+                condition: { type: string, enum: [good, damaged, lost] }
+      responses:
+        "200":
+          description: "Workshop return recorded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/custody:
+    get:
+      summary: List issued custody records with returned, damaged, lost and outstanding quantities
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string, enum: [active, partially_returned, returned, overdue, closed, lost] }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - in: query
+          name: after
+          description: Custody UUID cursor from next_cursor
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Issued custody queue; requires custody.manage"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustodyListResponse"
+        "400":
+          description: "Invalid status, limit, or cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "custody.manage permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Hand stock into custody or workshop
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["recipient_type","recipient_ref","purpose_type","lines"],"properties":{"recipient_type":{"type":"string"},"recipient_ref":{"type":"string"},"purpose_type":{"type":"string"},"purpose_ref":{"type":["string","null"]},"expected_return_at":{"type":["string","null"],"format":"date-time"},"lines":{"type":"array","items":{"type":"object","required":["product_id","source_balance_id","quantity"],"properties":{"product_id":{"type":"string","format":"uuid"},"source_balance_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"}},"additionalProperties":false}}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Custody created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/custody/{custody_id}:
+    get:
+      summary: Read custody record and line-level good, damaged, lost and outstanding quantities
+      parameters:
+        - $ref: "#/components/parameters/CustodyId"
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - in: query
+          name: after_line_no
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: "Custody record and paginated issued/returned line details"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustodyDetailResponse"
+        "400":
+          description: "Invalid custody ID or line cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "custody.manage permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Custody record not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/custody/{custody_id}/returns:
+    post:
+      summary: Record good, damaged or lost return quantity
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CustodyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["line_id","quantity","condition"],"properties":{"line_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"condition":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Return committed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/custody/{custody_id}/extend:
+    post:
+      summary: Extend custody due date
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CustodyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["expected_return_at"],"properties":{"expected_return_at":{"type":"string","format":"date-time"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Due date extended"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/custody/{custody_id}/close:
+    post:
+      summary: Close fully accounted custody
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CustodyId"
+      responses:
+        "200":
+          description: "Custody closed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/inventory:
+    get:
+      summary: List inventory sessions for counter, reviewer, and poster workflows
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - in: query
+          name: status
+          schema: { type: string, enum: [draft, in_progress, counted, reviewed, posted, cancelled] }
+      responses:
+        "200":
+          description: "Inventory session queue with line and discrepancy counts"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InventoryListResponse"
+        "400":
+          description: "Invalid filter"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "inventory.count, inventory.review, or inventory.post permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Start a location inventory snapshot
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["location_id"],"properties":{"location_id":{"type":"string","format":"uuid"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Inventory session started"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/inventory/{session_id}:
+    get:
+      summary: Read an inventory session with system/count quantities and discrepancies
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - in: query
+          name: after_line_no
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: "Inventory session and paginated line-level count details with next_after_line_no cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InventoryDetailResponse"
+        "400":
+          description: "Invalid session identifier"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "inventory.count, inventory.review, or inventory.post permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Inventory session not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/inventory/{session_id}/lines/{line_id}/count:
+    post:
+      summary: Record a counted quantity
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: path
+          name: line_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["counted_quantity"],"properties":{"counted_quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"reason":{"type":"string","minLength":1,"maxLength":1000,"description":"Required when recounting a line that already has a counted quantity."}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Count recorded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/inventory/{session_id}/review:
+    post:
+      summary: Independently review inventory
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "Inventory reviewed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/inventory/{session_id}/post:
+    post:
+      summary: Post reviewed inventory corrections
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "Inventory posted"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/integrations/moysklad/webhook:
+    post:
+      security: []
+      summary: Receive gateway-normalized signed webhook
+      parameters:
+        - in: header
+          name: X-Moy-Sklad-Timestamp
+          required: true
+          schema: { type: string }
+        - in: header
+          name: X-Moy-Sklad-Request-ID
+          required: true
+          schema: { type: string }
+        - in: header
+          name: X-Moy-Sklad-Signature
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","additionalProperties":true}
+      responses:
+        "202":
+          description: "Accepted into deduplicated inbox"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookAcceptedResponse"
+        "401":
+          description: "Invalid signature or timestamp"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/reconciliation:
+    get:
+      summary: Read inbox/outbox, expired lease and overdue counts
+      responses:
+        "200":
+          description: "Operational reconciliation snapshot"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReconciliationSummaryResponse"
+  /v1/admin/dlq/{queue}/{message_id}/replay:
+    post:
+      summary: Permission-gated audited DLQ replay; admin or deputy; reason required
+      parameters:
+        - in: path
+          name: queue
+          required: true
+          schema: { type: string, enum: [inbox, outbox] }
+        - in: path
+          name: message_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "202":
+          description: "Replay queued"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DLQReplayResponse"
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/users:
+    get:
+      summary: List users with bounded UUID-cursor pagination
+      description: Requires admin.users. Returns no password hashes, session tokens or credential material.
+      parameters:
+        - in: query
+          name: limit
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - in: query
+          name: after
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "User directory page"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserListResponse"
+        "400":
+          description: "Invalid pagination parameters"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "admin.users permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Create a user and assign existing roles
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login, display_name, password, roles]
+              properties:
+                login: { type: string, maxLength: 128 }
+                display_name: { type: string, maxLength: 200 }
+                password: { type: string, minLength: 12, maxLength: 1024, format: password }
+                roles: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        "201":
+          description: "User created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserCreatedResponse"
+        "403":
+          description: "Admin permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/users/{user_id}/deactivate:
+    post:
+      summary: Deactivate user and revoke sessions
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      responses:
+        "200":
+          description: "User deactivated"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminUserDeactivatedResponse"
+        "409":
+          description: "Cannot deactivate last active administrator"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/projects:
+    get:
+      summary: List projects with bounded pagination
+      responses:
+        "200":
+          description: "Project summaries and next cursor"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectListResponse"
+        "403":
+          description: "project.read permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Create a project
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_code, name]
+              properties:
+                project_code: { type: string, minLength: 1, maxLength: 64 }
+                name: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string }
+      responses:
+        "200":
+          description: "Project created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+        "403":
+          description: "project.plan.prepare permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/projects/{project_id}/plan-versions:
+    post:
+      summary: Create a draft project plan version
+      parameters:
+        - in: path
+          name: project_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["title"],"properties":{"title":{"type":"string"},"summary":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Draft plan version created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-plan-versions/{plan_version_id}/items:
+    post:
+      summary: Add a stage/item to a draft plan version
+      parameters:
+        - in: path
+          name: plan_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["line_no","title","stage_key"],"properties":{"line_no":{"type":"integer"},"title":{"type":"string"},"stage_key":{"type":"string"},"description":{"type":"string","default":""},"sequence_no":{"type":"integer","default":1},"planned_start":{"type":["string","null"],"format":"date"},"planned_finish":{"type":["string","null"],"format":"date"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Plan item added"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-plan-items/{item_id}/update:
+    post:
+      summary: Edit a project plan item while its version remains a draft
+      parameters:
+        - in: path
+          name: item_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["line_no","sequence_no","stage_key","title","description"],"properties":{"line_no":{"type":"integer"},"sequence_no":{"type":"integer"},"stage_key":{"type":"string"},"title":{"type":"string"},"description":{"type":"string"},"planned_start":{"type":["string","null"],"format":"date"},"planned_finish":{"type":["string","null"],"format":"date"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Draft plan item updated and audited"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-plan-items/{item_id}/delete:
+    post:
+      summary: Remove a project plan item from a draft with a required reason
+      parameters:
+        - in: path
+          name: item_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["reason"],"properties":{"reason":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Draft plan item deleted and audited"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-plan-versions/{plan_version_id}/submit:
+    post:
+      summary: Submit draft plan for technical review
+      parameters:
+        - in: path
+          name: plan_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "Plan submitted"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-plan-versions/{plan_version_id}/technical-review:
+    post:
+      summary: Technically review a submitted plan
+      parameters:
+        - in: path
+          name: plan_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["approved"],"properties":{"approved":{"type":"boolean"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Plan review recorded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-plan-versions/{plan_version_id}/approve:
+    post:
+      summary: Approve a technically reviewed plan version
+      parameters:
+        - in: path
+          name: plan_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "Plan approved; previous approved version superseded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/projects/{project_id}/bom-versions:
+    post:
+      summary: Create a draft BOM version linked to an approved plan
+      parameters:
+        - in: path
+          name: project_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["plan_version_id","title"],"properties":{"plan_version_id":{"type":"string","format":"uuid"},"title":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Draft BOM version created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/bom-versions/{bom_version_id}/lines:
+    post:
+      summary: Add a required product quantity to a draft BOM
+      parameters:
+        - in: path
+          name: bom_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["line_no","product_id","required_quantity"],"properties":{"line_no":{"type":"integer"},"product_id":{"type":"string","format":"uuid"},"required_quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"stage_key":{"type":["string","null"]},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "BOM line added"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/bom-lines/{line_id}/update:
+    post:
+      summary: Edit a BOM line while its version remains a draft
+      parameters:
+        - in: path
+          name: line_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["line_no","product_id","required_quantity","notes"],"properties":{"line_no":{"type":"integer"},"product_id":{"type":"string","format":"uuid"},"required_quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"stage_key":{"type":["string","null"]},"notes":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Draft BOM line updated and audited"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/bom-lines/{line_id}/delete:
+    post:
+      summary: Remove a BOM line from a draft with a required reason
+      parameters:
+        - in: path
+          name: line_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["reason"],"properties":{"reason":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Draft BOM line deleted and audited"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/bom-versions/{bom_version_id}/submit:
+    post:
+      summary: Submit draft BOM for technical review
+      parameters:
+        - in: path
+          name: bom_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "BOM submitted"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/bom-versions/{bom_version_id}/technical-review:
+    post:
+      summary: Technically review a submitted BOM
+      parameters:
+        - in: path
+          name: bom_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["approved"],"properties":{"approved":{"type":"boolean"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "BOM review recorded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/bom-versions/{bom_version_id}/approve:
+    post:
+      summary: Approve a technically reviewed BOM version
+      parameters:
+        - in: path
+          name: bom_version_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "BOM approved; previous approved version superseded"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/admin/access-policies:
+    get:
+      summary: Read configured position and functional-group permission maps
+      responses:
+        "200":
+          description: "Current access policy catalog"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessPoliciesResponse"
+        "403":
+          description: "Admin permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    put:
+      summary: Replace permission maps for selected positions and functional groups
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [positions, functional_groups]
+              properties:
+                positions:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [position_key, permission_keys]
+                    properties:
+                      position_key: { type: string, maxLength: 64 }
+                      display_name: { type: string, maxLength: 200 }
+                      permission_keys: { type: array, maxItems: 200, items: { type: string, maxLength: 128 } }
+                functional_groups:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [group_key, permission_keys]
+                    properties:
+                      group_key: { type: string, maxLength: 64 }
+                      display_name: { type: string, maxLength: 200 }
+                      permission_keys: { type: array, maxItems: 200, items: { type: string, maxLength: 128 } }
+      responses:
+        "200":
+          description: "Access policy mappings replaced and audited"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessPoliciesUpdateResponse"
+        "403":
+          description: "Admin permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "422":
+          description: "Invalid policy or unknown permission"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/users/{user_id}/access:
+    put:
+      summary: Replace a user's independent position, functional groups and permission overrides
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [position_key, functional_group_keys, permission_overrides]
+              properties:
+                position_key: { type: [string, "null"], maxLength: 64 }
+                functional_group_keys: { type: array, maxItems: 50, items: { type: string, maxLength: 64 } }
+                permission_overrides:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [permission_key, effect]
+                    properties:
+                      permission_key: { type: string, maxLength: 128 }
+                      effect: { type: string, enum: [grant, deny] }
+      responses:
+        "200":
+          description: "Independent access attributes replaced and audited"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserAccessResponse"
+        "403":
+          description: "Admin permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "422":
+          description: "Invalid position, group or permission"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/users/{user_id}/roles:
+    put:
+      summary: Replace user's complete role set
+      description: Compatibility operation. Prefer the incremental grant/revoke endpoint to preserve all other roles.
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roles]
+              properties:
+                roles: { type: array, minItems: 1, items: { type: string } }
+      responses:
+        "200":
+          description: "Role set updated; added_roles and removed_roles describe the delta"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserRolesResponse"
+        "409":
+          description: "Cannot remove last active administrator"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/users/{user_id}/roles/{role_key}:
+    parameters:
+      - $ref: "#/components/parameters/UserId"
+      - name: role_key
+        in: path
+        required: true
+        schema: { type: string, pattern: "^[a-z][a-z0-9_]{1,63}$" }
+    post:
+      summary: Grant one role without changing other roles
+      responses:
+        "200":
+          description: "Role granted, or already assigned"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserRoleChangeResponse"
+        "404":
+          description: "User not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "422":
+          description: "Unknown role"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    delete:
+      summary: Revoke one role without changing other roles
+      responses:
+        "200":
+          description: "Role revoked, or already absent"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserRoleChangeResponse"
+        "409":
+          description: "Cannot remove last active administrator"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/reconciliation/locations:
+    get:
+      summary: Read-only location-tree book balances and latest posted inventory count evidence
+      description: >
+        Returns current book quantity and latest posted count for each balance.
+        A stale count is not a physical discrepancy; no stock is adjusted.
+        Without location_id, all trees rooted at parentless locations are included.
+      parameters:
+        - in: query
+          name: location_id
+          schema: { type: string, format: uuid }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 500, default: 200 }
+      responses:
+        "200":
+          description: "Read-only sample; has_more signals truncation"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LocationReconciliationResponse"
+        "400":
+          description: "Invalid location UUID or limit"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "401":
+          description: "Authentication required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "integration.reconcile.read permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/admin/reconciliation/detail:
+    get:
+      summary: Read-only detailed reconciliation findings
+      responses:
+        "200":
+          description: "Reservation, custody, lease and DLQ anomalies"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReconciliationDetailResponse"
+  /v1/custody/{custody_id}/overdue:
+    post:
+      summary: Manually mark due custody overdue
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CustodyId"
+      responses:
+        "200":
+          description: "Custody marked overdue"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /metrics:
+    get:
+      security: []
+      summary: Prometheus metrics; requires configured bearer token
+      parameters:
+        - in: header
+          name: Authorization
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: "Prometheus text exposition"
+          content:
+            text/plain:
+              schema:
+                $ref: "#/components/schemas/MetricsResponse"
+        "404":
+          description: "Metrics disabled or unauthorized"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+
+  /v1/project-reserve-borrowings:
+    post:
+      summary: Fulfil another project's reservation and create a 3-working-day replenishment obligation
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["reservation_id","reservation_line_id","borrower_project_id","quantity"],"properties":{"reservation_id":{"type":"string","format":"uuid"},"reservation_line_id":{"type":"string","format":"uuid"},"borrower_project_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Physical issue and replenishment obligation recorded atomically"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-replenishment-obligations:
+    get:
+      summary: List lender/borrower reserve replenishment obligations and overdue status
+      responses:
+        "200":
+          description: "Obligation register"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectReplenishmentListResponse"
+        "403":
+          description: "project.read, project.reserve.borrow, or project.reserve.replenish permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/project-replenishment-obligations/{obligation_id}/fulfil:
+    post:
+      summary: Replenish the lender project's reserve with the exact product and quantity
+      parameters:
+        - in: path
+          name: obligation_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["stock_balance_id","quantity"],"properties":{"stock_balance_id":{"type":"string","format":"uuid"},"quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Replacement quantity reserved for the lender project"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/business-calendar:
+    get:
+      summary: List configured working-day overrides
+      responses:
+        "200":
+          description: "Calendar exceptions"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BusinessCalendarListResponse"
+    post:
+      summary: Set a working-day or holiday override used for 3-working-day deadlines
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["date","is_working_day","reason"],"properties":{"date":{"type":"string","format":"date"},"is_working_day":{"type":"boolean"},"reason":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Calendar override saved"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/projects/{project_id}/boxes:
+    get:
+      summary: List physical bin locations assigned to this project
+      parameters:
+        - in: path
+          name: project_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Project stock-box history"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectBoxesResponse"
+        "403":
+          description: "project.read or project.box.manage permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Assign an active physical bin as a project stock box
+      parameters:
+        - in: path
+          name: project_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["location_id"],"properties":{"location_id":{"type":"string","format":"uuid"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Project stock box assigned"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/project-stock-boxes/{box_id}/release:
+    post:
+      summary: Release a project stock-box assignment without moving physical stock
+      parameters:
+        - in: path
+          name: box_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["notes"],"properties":{"notes":{"type":"string"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Project stock box released"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/projects/{project_id}/demand:
+    get:
+      summary: Calculate approved BOM demand and read-only stock/commitment coverage
+      description: >
+        Aggregates repeated product lines once, shows project reservations, unreserved good stock,
+        expected open purchase quantities and open disputed receipts separately. Does not change stock or reservations.
+      parameters:
+        - in: path
+          name: project_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Read-only demand and shortage report"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDemandResponse"
+        "403":
+          description: "project.read permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Project not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/projects/{project_id}:
+    get:
+      summary: Read a project and its plan/BOM version history
+      parameters:
+        - in: path
+          name: project_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Project with version summaries"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDetailResponse"
+        "404":
+          description: "Project not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/project-plan-versions/{plan_version_id}:
+    get:
+      summary: Read a project plan version and its ordered stages
+      parameters:
+        - in: path
+          name: plan_version_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Plan version and items"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PlanVersionDetailResponse"
+  /v1/bom-versions/{bom_version_id}:
+    get:
+      summary: Read a BOM version with product and quantity details
+      parameters:
+        - in: path
+          name: bom_version_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "BOM version and lines"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BomVersionDetailResponse"
+  /v1/suppliers/{supplier_id}/status:
+    post:
+      summary: Activate or deactivate a supplier without deleting its history
+      parameters:
+        - in: path
+          name: supplier_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_active, reason]
+              properties:
+                is_active: { type: boolean }
+                reason: { type: string, minLength: 1, maxLength: 1000 }
+      responses:
+        "200":
+          description: "Supplier status changed and audited"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+        "404":
+          description: "Supplier not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/suppliers:
+    get:
+      summary: List supplier master records
+      responses:
+        "200":
+          description: "Supplier list"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SupplierListResponse"
+    post:
+      summary: Create a supplier master record without commercial terms
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["supplier_code","name"],"properties":{"supplier_code":{"type":"string"},"name":{"type":"string"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Supplier created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-requests:
+    get:
+      summary: List purchase requests and review status
+      responses:
+        "200":
+          description: "Purchase request list"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurchaseRequestListResponse"
+    post:
+      summary: Create a draft purchase request
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["request_code","title"],"properties":{"request_code":{"type":"string"},"title":{"type":"string"},"project_id":{"type":["string","null"],"format":"uuid"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Purchase request created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-requests/{request_id}:
+    get:
+      summary: Read a purchase request with its requested product lines
+      parameters:
+        - in: path
+          name: request_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Purchase request and lines"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurchaseRequestDetailResponse"
+        "400":
+          description: "Invalid request identifier"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "procurement.request, procurement.approve, or procurement.order permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Purchase request not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/purchase-requests/{request_id}/lines:
+    post:
+      summary: Add a product requirement to a draft purchase request
+      parameters:
+        - in: path
+          name: request_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["line_no","product_id","requested_quantity"],"properties":{"line_no":{"type":"integer"},"product_id":{"type":"string","format":"uuid"},"requested_quantity":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Request line added"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-requests/{request_id}/submit:
+    post:
+      summary: Submit a purchase request for approval
+      parameters:
+        - in: path
+          name: request_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "Request submitted"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-requests/{request_id}/review:
+    post:
+      summary: Approve or reject a submitted purchase request
+      parameters:
+        - in: path
+          name: request_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["approved"],"properties":{"approved":{"type":"boolean"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Request reviewed"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-orders:
+    get:
+      summary: List purchase orders and received quantities
+      responses:
+        "200":
+          description: "Purchase order list"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurchaseOrderListResponse"
+    post:
+      summary: Create a purchase order from an approved request
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["order_code","request_id","supplier_id"],"properties":{"order_code":{"type":"string"},"request_id":{"type":"string","format":"uuid"},"supplier_id":{"type":"string","format":"uuid"}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Purchase order created"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-orders/{order_id}:
+    get:
+      summary: Read a purchase order, its lines, and receipt history
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: "Purchase order, ordered lines, and receipt history"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurchaseOrderDetailResponse"
+        "400":
+          description: "Invalid order identifier"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "403":
+          description: "procurement.order or procurement.receive permission required"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "404":
+          description: "Purchase order not found"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/purchase-orders/{order_id}/approve:
+    post:
+      summary: Approve a draft purchase order
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "Purchase order approved"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-orders/{order_id}/receipts:
+    post:
+      summary: Register partial or final receipt and post accepted stock in the same transaction
+      parameters:
+        - in: path
+          name: order_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["receipt_code","lines"],"properties":{"receipt_code":{"type":"string"},"source_reference":{"type":"string","default":""},"lines":{"type":"array","items":{"type":"object","required":["order_line_id","quantity_received","quantity_accepted"],"properties":{"order_line_id":{"type":"string","format":"uuid"},"quantity_received":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"quantity_accepted":{"type":"string","pattern":"^[0-9]+(\\.[0-9]{1,6})?$"},"location_id":{"type":["string","null"],"format":"uuid"},"lot_id":{"type":["string","null"],"format":"uuid"},"discrepancy_reason":{"type":"string","default":""},"section_code":{"type":"string","default":""}},"additionalProperties":false}}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Receipt recorded; accepted quantities create stock events and discrepancies create claims"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+  /v1/purchase-claims:
+    get:
+      summary: List supplier discrepancy claims
+      responses:
+        "200":
+          description: "Claim list"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurchaseClaimListResponse"
+  /v1/purchase-claims/{claim_id}/resolve:
+    post:
+      summary: Update investigation or resolve a supplier discrepancy claim
+      parameters:
+        - in: path
+          name: claim_id
+          required: true
+          schema: { type: string, format: uuid }
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"type":"object","required":["status"],"properties":{"status":{"type":"string"},"notes":{"type":"string","default":""}},"additionalProperties":false}
+      responses:
+        "200":
+          description: "Claim updated"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandResponse"
+
+
+  /v1/inventory/risk-profiles:
+    get:
+      summary: List inventory risk profiles and active versions
+      responses:
+        "200":
+          description: Risk profiles and active thresholds
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { type: object, additionalProperties: true } } } }
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      summary: Create an immutable version 1 risk profile
+      description: Requires inventory.risk.manage. Thresholds are decimal strings; the percentage threshold is applied when system quantity is non-zero, otherwise the absolute threshold is applied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [profile_key, display_name, percentage_threshold, zero_system_absolute_threshold]
+              properties:
+                profile_key: { type: string, pattern: "^[a-z][a-z0-9_-]{1,63}$" }
+                display_name: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string }
+                percentage_threshold: { type: string, pattern: "^[0-9]+(\\.[0-9]{1,4})?$" }
+                zero_system_absolute_threshold: { type: string, pattern: "^[0-9]+(\\.[0-9]{1,6})?$" }
+                require_evidence: { type: boolean, default: false }
+              additionalProperties: false
+      responses:
+        "201":
+          description: "Risk profile created"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/inventory/risk-profiles/{profile_id}/versions:
+    post:
+      summary: Create a new immutable risk profile version
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - in: path
+          name: profile_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [display_name, percentage_threshold, zero_system_absolute_threshold]
+              properties:
+                display_name: { type: string, minLength: 1, maxLength: 200 }
+                description: { type: string }
+                percentage_threshold: { type: string }
+                zero_system_absolute_threshold: { type: string }
+                require_evidence: { type: boolean, default: false }
+              additionalProperties: false
+      responses:
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "201":
+          description: "New version created; existing sessions keep their snapshots"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/inventory/risk-profiles/{profile_id}/activate:
+    post:
+      summary: Activate a profile version globally
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - in: path
+          name: profile_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [version], properties: { version: { type: integer, minimum: 1 } }, additionalProperties: false }
+      responses:
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "200":
+          description: "Active profile changed; existing sessions are unchanged"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/inventory/risk-profiles/{profile_id}/rules:
+    get:
+      summary: List scoped rules for an immutable risk profile version
+      parameters:
+        - in: path
+          name: profile_id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: version
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Scoped rules and thresholds
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { type: object, additionalProperties: true } } } }
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Add a scoped rule before first activation of the profile version
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - in: path
+          name: profile_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, rule_key]
+              properties:
+                version: { type: integer, minimum: 1 }
+                rule_key: { type: string, pattern: "^[a-z][a-z0-9_.-]{1,63}$" }
+                scope_type: { type: string, enum: [global, product, location, product_location], default: global }
+                product_id: { type: string, format: uuid }
+                location_id: { type: string, format: uuid }
+                percentage_threshold: { type: string, nullable: true }
+                zero_system_absolute_threshold: { type: string, nullable: true }
+                severity: { type: string, enum: [info, warning, critical], default: warning }
+                variance_direction: { type: string, enum: [any, shortage, surplus], default: any }
+                priority: { type: integer, minimum: 0, default: 100 }
+                require_review: { type: boolean, default: true }
+                requires_evidence: { type: boolean, default: false }
+              additionalProperties: false
+      responses:
+        "201":
+          description: "Scoped rule created"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/inventory/risk-profiles/{profile_id}/criteria:
+    post:
+      summary: Add an immutable review criterion to a profile version
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - in: path
+          name: profile_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, criterion_key, display_name]
+              properties:
+                version: { type: integer, minimum: 1 }
+                criterion_key: { type: string }
+                display_name: { type: string }
+                description: { type: string }
+                severity: { type: string, enum: [info, warning, critical] }
+                requires_evidence: { type: boolean }
+              additionalProperties: false
+      responses:
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "201":
+          description: "Criterion created"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/inventory/{session_id}/decisions:
+    get:
+      summary: Read append-only review decisions for an inventory session
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Review decision history
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { type: object, additionalProperties: true } } } }
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+    post:
+      summary: Record an immutable approve, recount or reject decision
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision, notes]
+              properties:
+                decision: { type: string, enum: [approve, recount, reject] }
+                notes: { type: string, minLength: 1, maxLength: 2000 }
+                line_id: { type: string, format: uuid }
+                evidence: { type: object }
+              additionalProperties: false
+      responses:
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "201":
+          description: "Decision recorded and bound to the current count revision"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/inventory/{session_id}/history:
+    get:
+      summary: Read append-only inventory count revision history
+      parameters:
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Count history by line and revision
+          content:
+            application/json:
+              schema: { type: object, required: [items], properties: { items: { type: array, items: { type: object, additionalProperties: true } } } }
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+  /v1/inventory/{session_id}/cancel:
+    post:
+      summary: Cancel an inventory session with an audited reason
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 1, maxLength: 2000 } }, additionalProperties: false }
+      responses:
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "200":
+          description: "Session cancelled and guards released"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/inventory/{session_id}/takeover:
+    post:
+      summary: Take over expired active inventory guard leases
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - in: path
+          name: session_id
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [reason], properties: { reason: { type: string, minLength: 1, maxLength: 2000 } }, additionalProperties: false }
+      responses:
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "200":
+          description: "Expired guards assigned to the takeover actor for 30 minutes"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+  /v1/admin/users/{user_id}/permissions:
+    post:
+      summary: Grant or revoke the individual inventory risk manager permission
+      parameters:
+        - $ref: "#/components/parameters/UserId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [permission_key, action]
+              properties:
+                permission_key: { type: string, const: inventory.risk.manage }
+                action: { type: string, enum: [grant, revoke] }
+              additionalProperties: false
+      responses:
+        "403":
+          description: "Permission denied"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "200":
+          description: "Individual permission grant/revocation audited"
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+  parameters:
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 200 }
+    UserId:
+      in: path
+      name: user_id
+      required: true
+      schema: { type: string, format: uuid }
+    ReservationId:
+      in: path
+      name: reservation_id
+      required: true
+      schema: { type: string, format: uuid }
+    TransferId:
+      in: path
+      name: transfer_id
+      required: true
+      schema: { type: string, format: uuid }
+    CustodyId:
+      in: path
+      name: custody_id
+      required: true
+      schema: { type: string, format: uuid }
+
+  schemas:
+    ApiError:
+      {
+        "type": "object",
+        "required": [
+          "error",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    AcceptedCommandResult:
+      {"type":"object","required":["accepted"],"properties":{"accepted":{"type":"boolean","const":true}},"additionalProperties":true}
+    StatusCommandResult:
+      {"type":"object","required":["status"],"properties":{"status":{"type":"string","const":"accepted"}},"additionalProperties":false}
+    ResourceIdCommandResult:
+      {"oneOf":[{"type":"object","required":["project_id"],"properties":{"project_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["plan_version_id"],"properties":{"plan_version_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["plan_item_id"],"properties":{"plan_item_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["bom_version_id"],"properties":{"bom_version_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["bom_line_id"],"properties":{"bom_line_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["form_id"],"properties":{"form_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["entry_id"],"properties":{"entry_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["project_stock_box_id"],"properties":{"project_stock_box_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["replenishment_obligation_id"],"properties":{"replenishment_obligation_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["stock_hold_id"],"properties":{"stock_hold_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["stock_event_id"],"properties":{"stock_event_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["supplier_id"],"properties":{"supplier_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["purchase_request_id"],"properties":{"purchase_request_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["request_line_id"],"properties":{"request_line_id":{"type":"string","format":"uuid"}},"additionalProperties":false},{"type":"object","required":["purchase_order_id"],"properties":{"purchase_order_id":{"type":"string","format":"uuid"}},"additionalProperties":false}]}
+    CommandResult:
+      {"oneOf":[{"$ref":"#/components/schemas/AcceptedCommandResult"},{"$ref":"#/components/schemas/StatusCommandResult"},{"$ref":"#/components/schemas/ResourceIdCommandResult"}]}
+    CommandResponse:
+      {
+        "type": "object",
+        "required": [
+          "result",
+          "event_id",
+          "replayed"
+        ],
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/CommandResult"
+          },
+          "event_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    HealthResponse:
+      {
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "live",
+              "ready"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    AuthSessionResponse:
+      {
+        "type": "object",
+        "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "user_id"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string",
+            "enum": [
+              "Bearer"
+            ]
+          },
+          "expires_in": {
+            "type": "integer"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      }
+    LogoutResponse:
+      {
+        "type": "object",
+        "required": [
+          "logged_out"
+        ],
+        "properties": {
+          "logged_out": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      }
+    AuthPrincipalResponse:
+      {
+        "type": "object",
+        "required": [
+          "user_id",
+          "login",
+          "display_name",
+          "roles",
+          "permissions"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "login": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    WebhookAcceptedResponse:
+      {
+        "type": "object",
+        "required": [
+          "accepted",
+          "duplicate"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "boolean",
+            "const": true
+          },
+          "duplicate": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    DLQReplayResponse:
+      {
+        "type": "object",
+        "required": [
+          "result",
+          "replayed"
+        ],
+        "properties": {
+          "result": {
+            "type": "object",
+            "required": [
+              "accepted",
+              "message_id",
+              "queue",
+              "status",
+              "reason"
+            ],
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              },
+              "message_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "queue": {
+                "type": "string",
+                "enum": [
+                  "inbox",
+                  "outbox"
+                ]
+              },
+              "status": {
+                "type": "string",
+                "const": "retry"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      }
+    AdminUserListResponse:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [user_id, login, display_name, is_active, created_at, roles]
+            properties:
+              user_id: { type: string, format: uuid }
+              login: { type: string }
+              display_name: { type: string }
+              is_active: { type: boolean }
+              created_at: { type: string, format: date-time }
+              roles: { type: array, items: { type: string } }
+            additionalProperties: false
+        next_cursor: { type: [string, "null"], format: uuid }
+      additionalProperties: false
+    AdminUserCreatedResponse:
+      {
+        "type": "object",
+        "required": [
+          "user_id",
+          "login",
+          "roles"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "login": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    AdminUserDeactivatedResponse:
+      {
+        "type": "object",
+        "required": [
+          "user_id",
+          "active",
+          "revoked_sessions"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "active": {
+            "type": "boolean",
+            "const": false
+          },
+          "revoked_sessions": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      }
+    AccessPoliciesResponse:
+      {
+        "type": "object",
+        "required": [
+          "positions",
+          "functional_groups"
+        ],
+        "properties": {
+          "positions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "position_key",
+                "display_name",
+                "is_active",
+                "permission_keys"
+              ],
+              "properties": {
+                "position_key": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "is_active": {
+                  "type": "boolean"
+                },
+                "permission_keys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "functional_groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "group_key",
+                "display_name",
+                "is_active",
+                "permission_keys"
+              ],
+              "properties": {
+                "group_key": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "is_active": {
+                  "type": "boolean"
+                },
+                "permission_keys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    AccessPoliciesUpdateResponse:
+      {"type":"object","required":["positions","functional_groups"],"properties":{"positions":{"type":"array","items":{"type":"object","required":["key","display_name","permission_keys"],"properties":{"key":{"type":"string"},"display_name":{"type":"string"},"permission_keys":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}},"functional_groups":{"type":"array","items":{"type":"object","required":["key","display_name","permission_keys"],"properties":{"key":{"type":"string"},"display_name":{"type":"string"},"permission_keys":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}}},"additionalProperties":false}
+    UserAccessResponse:
+      {
+        "type": "object",
+        "required": [
+          "user_id",
+          "position_key",
+          "functional_group_keys",
+          "permission_overrides"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "position_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "functional_group_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "permission_overrides": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "permission_key",
+                "effect"
+              ],
+              "properties": {
+                "permission_key": {
+                  "type": "string"
+                },
+                "effect": {
+                  "type": "string",
+                  "enum": [
+                    "grant",
+                    "deny"
+                  ]
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    UserRoleChangeResponse:
+      type: object
+      required: [user_id, role, changed, action]
+      properties:
+        user_id: { type: string, format: uuid }
+        role: { type: string }
+        changed: { type: boolean }
+        action: { type: string, enum: [granted, revoked, already_granted, already_absent] }
+      additionalProperties: false
+    UserRolesResponse:
+      {
+        "type": "object",
+        "required": [
+          "user_id",
+          "roles"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    MetricsResponse:
+      {
+        "type": "string"
+      }
+    ProjectListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "project_code",
+                "name",
+                "status",
+                "plan_version_count",
+                "bom_version_count"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "project_code": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "plan_version_count": {
+                  "type": "integer"
+                },
+                "bom_version_count": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      }
+    ProjectBoxesResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "location_id",
+                "location",
+                "status",
+                "assigned_by",
+                "assigned_at"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "location_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "location": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "assigned_by": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "assigned_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    ProjectDemandResponse:
+      {
+        "type": "object",
+        "required": [
+          "mode",
+          "stock_mutated",
+          "reservations_mutated",
+          "as_of",
+          "project",
+          "approved_bom",
+          "items",
+          "notes"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "read_only_project_demand"
+          },
+          "stock_mutated": {
+            "type": "boolean",
+            "const": false
+          },
+          "reservations_mutated": {
+            "type": "boolean",
+            "const": false
+          },
+          "as_of": {
+            "type": "string"
+          },
+          "project": {
+            "type": "object",
+            "required": [
+              "id",
+              "project_code",
+              "name",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "project_code": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          },
+          "approved_bom": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "product_id",
+                "required_quantity",
+                "shortage_before_expected_receipts",
+                "uncovered_after_expected_receipts"
+              ],
+              "properties": {
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "required_quantity": {
+                  "type": "string"
+                },
+                "shortage_before_expected_receipts": {
+                  "type": "string"
+                },
+                "uncovered_after_expected_receipts": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    ProjectDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "project",
+          "plan_versions",
+          "bom_versions"
+        ],
+        "properties": {
+          "project": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "plan_versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "bom_versions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PlanVersionDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "plan_version",
+          "items"
+        ],
+        "properties": {
+          "plan_version": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "stage_key",
+                "title"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "stage_key": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    BomVersionDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "bom_version",
+          "lines"
+        ],
+        "properties": {
+          "bom_version": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "product_id",
+                "product",
+                "required_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "product": {
+                  "type": "string"
+                },
+                "required_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    ProjectReplenishmentListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "lender_project_id",
+                "borrower_project_id",
+                "product_id",
+                "quantity",
+                "fulfilled_quantity",
+                "outstanding_quantity",
+                "due_date",
+                "status",
+                "is_overdue"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "lender_project_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "borrower_project_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "fulfilled_quantity": {
+                  "type": "string"
+                },
+                "outstanding_quantity": {
+                  "type": "string"
+                },
+                "due_date": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "is_overdue": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    BusinessCalendarListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "date",
+                "is_working_day",
+                "reason",
+                "updated_by",
+                "updated_at"
+              ],
+              "properties": {
+                "date": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "is_working_day": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updated_by": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    SupplierListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "supplier_code",
+                "name",
+                "is_active"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "supplier_code": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "is_active": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PurchaseRequestListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "request_code",
+                "title",
+                "status",
+                "line_count"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "request_code": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "line_count": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PurchaseRequestDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "purchase_request",
+          "lines"
+        ],
+        "properties": {
+          "purchase_request": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "product_id",
+                "requested_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "requested_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PurchaseOrderListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "order_code",
+                "status",
+                "request_id",
+                "supplier_id",
+                "line_count",
+                "ordered_quantity",
+                "received_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "order_code": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "request_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "supplier_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_count": {
+                  "type": "integer"
+                },
+                "ordered_quantity": {
+                  "type": "string"
+                },
+                "received_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PurchaseOrderDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "purchase_order",
+          "lines",
+          "receipts"
+        ],
+        "properties": {
+          "purchase_order": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "product_id",
+                "ordered_quantity",
+                "received_quantity",
+                "outstanding_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "ordered_quantity": {
+                  "type": "string"
+                },
+                "received_quantity": {
+                  "type": "string"
+                },
+                "outstanding_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "receipts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PurchaseClaimListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "status",
+                "reason",
+                "receipt_id",
+                "order_line_id",
+                "quantity_received",
+                "quantity_accepted"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "receipt_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "order_line_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "quantity_received": {
+                  "type": "string"
+                },
+                "quantity_accepted": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PaperFormListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "form_number",
+                "status",
+                "issued_to",
+                "issued_by",
+                "issue_reason"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "form_number": {
+                  "type": "integer"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "issued_to": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "issued_by": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "issue_reason": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    PaperFormLookupResponse:
+      {
+        "type": "object",
+        "required": [
+          "form"
+        ],
+        "properties": {
+          "form": {
+            "type": "object",
+            "required": [
+              "id",
+              "form_number",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "form_number": {
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": false
+      }
+    StockHoldListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "stock_balance_id",
+                "quantity",
+                "status",
+                "source_type",
+                "reason"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "stock_balance_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "source_type": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    StockPageResponse:
+      {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "product_id",
+                "location_id",
+                "quality_status",
+                "quantity",
+                "reserved_quantity",
+                "unit",
+                "quantity_precision"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "location_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "quality_status": {
+                  "type": "string"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "reserved_quantity": {
+                  "type": "string"
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "quantity_precision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 6
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      }
+    ReservationListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "status",
+                "purpose_type",
+                "line_count",
+                "quantity",
+                "remaining_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "purpose_type": {
+                  "type": "string"
+                },
+                "line_count": {
+                  "type": "integer"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "remaining_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      }
+    ReservationDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "reservation",
+          "lines",
+          "next_after_line_no"
+        ],
+        "properties": {
+          "reservation": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "stock_balance_id",
+                "product_id",
+                "quantity",
+                "remaining_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "stock_balance_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "quantity": {
+                  "type": "string"
+                },
+                "remaining_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_after_line_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    TransferListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "status",
+                "source_location_id",
+                "destination_location_id",
+                "line_count",
+                "planned_quantity",
+                "dispatched_quantity",
+                "received_quantity",
+                "remaining_in_transit",
+                "quantity_reversed",
+                "available_to_reverse"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "source_location_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "destination_location_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_count": {
+                  "type": "integer"
+                },
+                "planned_quantity": {
+                  "type": "string"
+                },
+                "dispatched_quantity": {
+                  "type": "string"
+                },
+                "received_quantity": {
+                  "type": "string"
+                },
+                "remaining_in_transit": {
+                  "type": "string"
+                },
+                "quantity_reversed": {
+                  "type": "string"
+                },
+                "available_to_reverse": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      }
+    TransferDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "transfer",
+          "lines",
+          "next_after_line_no"
+        ],
+        "properties": {
+          "transfer": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "product_id",
+                "planned_quantity",
+                "dispatched_quantity",
+                "received_quantity",
+                "remaining_in_transit",
+                "quantity_reversed",
+                "available_to_reverse"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "planned_quantity": {
+                  "type": "string"
+                },
+                "dispatched_quantity": {
+                  "type": "string"
+                },
+                "received_quantity": {
+                  "type": "string"
+                },
+                "remaining_in_transit": {
+                  "type": "string"
+                },
+                "quantity_reversed": {
+                  "type": "string"
+                },
+                "available_to_reverse": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_after_line_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    CustodyListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "status",
+                "recipient_type",
+                "purpose_type",
+                "line_count",
+                "quantity_handed_over",
+                "quantity_returned",
+                "quantity_damaged",
+                "quantity_lost",
+                "outstanding_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "recipient_type": {
+                  "type": "string"
+                },
+                "purpose_type": {
+                  "type": "string"
+                },
+                "line_count": {
+                  "type": "integer"
+                },
+                "quantity_handed_over": {
+                  "type": "string"
+                },
+                "quantity_returned": {
+                  "type": "string"
+                },
+                "quantity_damaged": {
+                  "type": "string"
+                },
+                "quantity_lost": {
+                  "type": "string"
+                },
+                "outstanding_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      }
+    CustodyDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "custody",
+          "lines",
+          "next_after_line_no"
+        ],
+        "properties": {
+          "custody": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "product_id",
+                "quantity_handed_over",
+                "quantity_returned",
+                "quantity_damaged",
+                "quantity_lost",
+                "outstanding_quantity"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "quantity_handed_over": {
+                  "type": "string"
+                },
+                "quantity_returned": {
+                  "type": "string"
+                },
+                "quantity_damaged": {
+                  "type": "string"
+                },
+                "quantity_lost": {
+                  "type": "string"
+                },
+                "outstanding_quantity": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_after_line_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    InventoryListResponse:
+      {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "status",
+                "started_at",
+                "line_count",
+                "uncounted_line_count",
+                "discrepancy_line_count"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "started_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "line_count": {
+                  "type": "integer"
+                },
+                "uncounted_line_count": {
+                  "type": "integer"
+                },
+                "discrepancy_line_count": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    InventoryDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "session",
+          "lines",
+          "next_after_line_no"
+        ],
+        "properties": {
+          "session": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "line_no",
+                "stock_balance_id",
+                "product_id",
+                "system_quantity",
+                "discrepancy"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "line_no": {
+                  "type": "integer"
+                },
+                "stock_balance_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "system_quantity": {
+                  "type": "string"
+                },
+                "discrepancy": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "next_after_line_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    ReconciliationSummaryResponse:
+      {
+        "type": "object",
+        "required": [
+          "inbox",
+          "outbox",
+          "expired_leases",
+          "overdue_custody"
+        ],
+        "properties": {
+          "inbox": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "status",
+                "count",
+                "oldest_at"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "oldest_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "outbox": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "status",
+                "count",
+                "oldest_at"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "oldest_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "expired_leases": {
+            "type": "integer"
+          },
+          "overdue_custody": {
+            "type": "integer"
+          }
+        },
+        "additionalProperties": false
+      }
+    ReconciliationDetailResponse:
+      {
+        "type": "object",
+        "required": [
+          "reservation_balance_mismatches",
+          "custody_status_mismatches",
+          "unmarked_overdue_custody",
+          "expired_inbox_leases",
+          "expired_outbox_leases",
+          "dead_letter_inbox",
+          "dead_letter_outbox"
+        ],
+        "properties": {
+          "reservation_balance_mismatches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "custody_status_mismatches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "unmarked_overdue_custody": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "expired_inbox_leases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "expired_outbox_leases": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "dead_letter_inbox": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "dead_letter_outbox": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    LocationReconciliationResponse:
+      {
+        "type": "object",
+        "required": [
+          "mode",
+          "scope_location_id",
+          "sample_limit",
+          "returned",
+          "has_more",
+          "sample_count_coverage",
+          "items",
+          "interpretation"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "read_only_location_tree"
+          },
+          "scope_location_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "sample_limit": {
+            "type": "integer"
+          },
+          "returned": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "sample_count_coverage": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "balance_id",
+                "product_id",
+                "location_id",
+                "book_quantity",
+                "reserved_quantity",
+                "available_quantity",
+                "count_state"
+              ],
+              "properties": {
+                "balance_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "product_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "location_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "book_quantity": {
+                  "type": "string"
+                },
+                "reserved_quantity": {
+                  "type": "string"
+                },
+                "available_quantity": {
+                  "type": "string"
+                },
+                "count_state": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "interpretation": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+
+# CI подтверждён на финальном HEAD eef6e9a5dc54bcd13fc7ef32429c46b4a46cd699: push run #710, 5/5 jobs success; PostgreSQL/runtime suite 68 passed in 2.76s. https://github.com/k-sharov-reg-gpt/marketplace-cards-/actions/runs/48285758923
