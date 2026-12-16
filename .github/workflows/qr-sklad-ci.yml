@@ -51,9 +51,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: QR_Sklad/requirements-test.txt
+          cache-dependency-path: QR_Sklad/requirements-test.lock
       - name: Install test dependencies
-        run: python -m pip install --disable-pip-version-check -r QR_Sklad/requirements-test.txt
+        run: python -m pip install --disable-pip-version-check --require-hashes -r QR_Sklad/requirements-test.lock
       - name: Apply migrations twice to disposable PostgreSQL
         run: |
           python -m qr_sklad_runtime.migrate
@@ -86,6 +86,6 @@ jobs:
         with:
           node-version: "22"
       - name: Install web dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Build
         run: npm run build
