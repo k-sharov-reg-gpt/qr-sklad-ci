@@ -103,6 +103,20 @@ jobs:
           test "$source_counts" = "$restored_counts"
           test "$restored_counts" = *":35"
           echo "Isolated restore drill passed; products/events/migration-ledger counts match."
+
+
+  web-build:
+    name: Web typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: QR_Sklad/web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
       - name: Install web dependencies
         run: npm ci --no-audit --no-fund
       - name: Build
