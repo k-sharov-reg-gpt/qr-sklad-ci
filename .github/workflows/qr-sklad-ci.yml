@@ -124,9 +124,41 @@ jobs:
       - name: Build
         run: npm run build
 
+  deployment-config-validation:
+    name: systemd and Nginx deployment config syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify systemd unit syntax in disposable runner paths
+        shell: bash
+        run: |
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin qr-sklad
+          sudo install -d -m 0750 /opt/qr-sklad/QR_Sklad /opt/qr-sklad/.venv/bin /etc/qr-sklad
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /opt/qr-sklad/.venv/bin/gunicorn >/dev/null
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /opt/qr-sklad/.venv/bin/python >/dev/null
+          sudo chmod 0755 /opt/qr-sklad/.venv/bin/gunicorn /opt/qr-sklad/.venv/bin/python
+          sudo install -m 0600 /dev/null /etc/qr-sklad/api.env
+          sudo install -m 0600 /dev/null /etc/qr-sklad/worker.env
+          sudo systemd-analyze verify QR_Sklad/deploy/qr-sklad-api.service QR_Sklad/deploy/qr-sklad-worker.service
+      - name: Verify Nginx template syntax with ephemeral certificate
+        shell: bash
+        run: |
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          mkdir -p "$temp_dir/certs"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -keyout "$temp_dir/certs/privkey.pem" \
+            -out "$temp_dir/certs/fullchain.pem" \
+            -subj "/CN=qr-sklad.example.invalid" >/dev/null 2>&1
+          docker run --rm --network none \
+            -v "$PWD/QR_Sklad/deploy/nginx-qr-sklad.conf.example:/etc/nginx/conf.d/qr-sklad.conf:ro" \
+            -v "$temp_dir/certs:/etc/letsencrypt/live/qr-sklad.example.invalid:ro" \
+            nginx:stable-alpine nginx -t
+
   release-bundle-smoke:
     name: Exact-SHA staging release bundle validation
-    needs: [backend-postgres16, web-build]
+    needs: [backend-postgres16, web-build, deployment-config-validation]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
