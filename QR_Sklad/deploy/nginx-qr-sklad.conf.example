@@ -1,0 +1,84 @@
+# Example only. Provision DNS/certificates and validate paths before enabling.
+# Frontend static build is published to /var/www/qr-sklad/current.
+# API and health endpoints are proxied to Gunicorn on loopback only.
+limit_req_zone $binary_remote_addr zone=qr_login:10m rate=5r/m;
+
+server {
+    listen 443 ssl http2;
+    server_name qr-sklad.example.invalid;
+    root /var/www/qr-sklad/current;
+    index index.html;
+
+    ssl_certificate     /etc/letsencrypt/live/qr-sklad.example.invalid/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/qr-sklad.example.invalid/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 1m;
+    server_tokens off;
+
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy strict-origin-when-cross-origin always;
+    add_header X-Frame-Options DENY always;
+    add_header Permissions-Policy "camera=(self), microphone=(), geolocation=()" always;
+
+    # Keep the API same-origin with the PWA; never expose Gunicorn directly.
+    location = /v1/auth/login {
+        limit_req zone=qr_login burst=5 nodelay;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location ^~ /v1/ {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Request-ID $request_id;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_read_timeout 30s;
+    }
+
+    location = /health/live {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location = /health/ready {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location /assets/ {
+        try_files $uri =404;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+        try_files $uri =404;
+    }
+
+    location = /sw.js {
+        add_header Cache-Control "no-cache";
+        try_files $uri =404;
+    }
+
+    location = /manifest.webmanifest {
+        add_header Cache-Control "no-cache";
+        try_files $uri =404;
+    }
+
+    # React Router / SPA deep links.
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

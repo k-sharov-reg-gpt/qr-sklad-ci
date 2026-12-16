@@ -1,0 +1,27 @@
+[Unit]
+Description=QR-Sklad HTTP API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qr-sklad
+Group=qr-sklad
+WorkingDirectory=/opt/qr-sklad/QR_Sklad
+EnvironmentFile=/etc/qr-sklad/api.env
+ExecStart=/opt/qr-sklad/.venv/bin/gunicorn --workers 3 --bind 127.0.0.1:8080 --access-logfile - --error-logfile - --timeout 30 "qr_sklad_runtime.api:create_app()"
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -69,7 +69,7 @@ jobs:
             -v worker_login_role="$QR_SKLAD_WORKER_LOGIN_ROLE" \
             -f QR_Sklad/db/operations/least_privilege_roles.sql
       - name: Run Python and PostgreSQL tests
-        run: python -m pytest -q -ra --ignore=QR_Sklad/tests/test_deployment.py QR_Sklad/test_qr_sklad_model.py QR_Sklad/tests
+        run: python -m pytest -q -ra QR_Sklad/test_qr_sklad_model.py QR_Sklad/tests
       - name: Compile backend
         run: python -m compileall -q QR_Sklad/qr_sklad_runtime QR_Sklad/qr_sklad_integrations
 

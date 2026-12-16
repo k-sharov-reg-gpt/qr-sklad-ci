@@ -1,0 +1,34 @@
+# QR-Sklad: keep credentials and local environment files out of every commit.
+# Example templates remain trackable.
+# Local environment files and credentials
+.env
+.env.local
+*.env
+*.env.local
+*.env.*.local
+
+# SSH/TLS private material
+.ssh/
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Python virtual environments and generated test artifacts
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+
+# Runtime logs and local database backups
+*.log
+*.pid
+*.dump
+*.backup
+*.bak
+*.sql.gz

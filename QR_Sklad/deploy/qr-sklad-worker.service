@@ -1,0 +1,29 @@
+[Unit]
+Description=QR-Sklad custody scheduler and outbox worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qr-sklad
+Group=qr-sklad
+WorkingDirectory=/opt/qr-sklad/QR_Sklad
+EnvironmentFile=/etc/qr-sklad/worker.env
+ExecStart=/opt/qr-sklad/.venv/bin/python -m qr_sklad_runtime.worker
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
