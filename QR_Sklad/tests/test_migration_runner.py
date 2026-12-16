@@ -74,10 +74,10 @@ def test_checked_in_migrations_have_expected_outer_transaction_boundaries():
     assert [number for number, _ in migrations] == list(range(1, 36))
     for number, path in migrations:
         lines = path.read_text(encoding="utf-8").splitlines()
-        begins = [line for line in lines if re.fullmatch(r"\\s*BEGIN\\s*;\\s*", line, re.I)]
-        commits = [line for line in lines if re.fullmatch(r"\\s*COMMIT\\s*;\\s*", line, re.I)]
+        begins = [line for line in lines if re.fullmatch(r"\s*BEGIN\s*;\s*", line, re.I)]
+        commits = [line for line in lines if re.fullmatch(r"\s*COMMIT\s*;\s*", line, re.I)]
         if number == 30:
             assert not begins and not commits
         else:
             assert len(begins) == 1 and len(commits) == 1
-        normalize_migration_sql("\\n".join(lines) + "\\n")
+        normalize_migration_sql("\n".join(lines) + "\n")
