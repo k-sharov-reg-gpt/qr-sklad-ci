@@ -49,7 +49,7 @@ For staging, run the direct-login verifier after the DBA grant template has been
    PYTHONPATH=QR_Sklad python -m qr_sklad_runtime.staging_verify
    ```
 
-4. The verifier connects independently using both actual login DSNs and checks: PostgreSQL 16; active TLS plus explicit `sslmode=verify-full`; direct login identity (`current_user=session_user)); LOGIN/INHERIT and no elevated role attributes; exact single runtime-group membership; no ownership of database/schema/tables/functions; and the approved effective privilege matrix.
+4. The verifier connects independently using both actual login DSNs and checks: PostgreSQL 16; active TLS plus explicit `sslmode=verify-full`; direct login identity (`current_user = session_user`); LOGIN/INHERIT and no elevated role attributes; exact single runtime-group membership; no ownership of database/schema/tables/functions; and the approved effective privilege matrix.
 5. The verifier prints only a sanitized result. A missing DSN exits with status 2 (not run); any failed check exits nonzero. A green result is evidence only for this database-role gate and must be retained with timestamp, environment identifier and reviewer sign-off.
 
 The verifier does not replace the negative statement tests and runtime smoke tests below. Run those using the same separately authenticated API/worker credentials, with all attempted writes isolated in explicit transactions and rolled back. Do not use a superuser for direct-login evidence.
