@@ -86,7 +86,7 @@ jobs:
           bash QR_Sklad/scripts/backup_postgres.sh
           export QR_SKLAD_BACKUP_FILE="$(find "$QR_SKLAD_BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -print -quit)"
           test -n "$QR_SKLAD_BACKUP_FILE"
-          createdb "$QR_SKLAD_RESTORE_DSN"
+          psql "$QR_SKLAD_DSN" -v ON_ERROR_STOP=1 -c "CREATE DATABASE qr_sklad_restore_drill"
           bash QR_Sklad/scripts/restore_drill.sh
           source_counts="$(psql "$QR_SKLAD_DSN" -Atqc "SELECT (SELECT count(*) FROM qr_sklad.products)||':'||(SELECT count(*) FROM qr_sklad.stock_events)||':'||(SELECT count(*) FROM qr_sklad_meta.schema_migrations)")"
           restored_counts="$(psql "$QR_SKLAD_RESTORE_DSN" -Atqc "SELECT (SELECT count(*) FROM qr_sklad.products)||':'||(SELECT count(*) FROM qr_sklad.stock_events)||':'||(SELECT count(*) FROM qr_sklad_meta.schema_migrations)")"
