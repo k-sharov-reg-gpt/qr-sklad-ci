@@ -72,6 +72,27 @@ jobs:
         run: python -m pytest -q -ra QR_Sklad/test_qr_sklad_model.py QR_Sklad/tests
       - name: Compile backend
         run: python -m compileall -q QR_Sklad/qr_sklad_runtime QR_Sklad/qr_sklad_integrations
+      - name: Backup and restore drill on isolated PostgreSQL database
+        shell: bash
+        env:
+          QR_SKLAD_DSN: ${{ env.QR_SKLAD_TEST_DSN }}
+          QR_SKLAD_BACKUP_DIR: ${{ runner.temp }}/qr-sklad-backups
+          QR_SKLAD_RESTORE_DSN: postgresql://postgres:postgres@localhost:5432/qr_sklad_restore_drill
+          QR_SKLAD_RESTORE_CONFIRM: RESTORE_TO_ISOLATED_DATABASE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          mkdir -p "$QR_SKLAD_BACKUP_DIR"
+          bash QR_Sklad/scripts/backup_postgres.sh
+          export QR_SKLAD_BACKUP_FILE="$(find "$QR_SKLAD_BACKUP_DIR" -maxdepth 1 -type f -name '*.dump' -print -quit)"
+          test -n "$QR_SKLAD_BACKUP_FILE"
+          createdb "$QR_SKLAD_RESTORE_DSN"
+          bash QR_Sklad/scripts/restore_drill.sh
+          source_counts="$(psql "$QR_SKLAD_DSN" -Atqc "SELECT (SELECT count(*) FROM qr_sklad.products)||':'||(SELECT count(*) FROM qr_sklad.stock_events)||':'||(SELECT count(*) FROM qr_sklad_meta.schema_migrations)")"
+          restored_counts="$(psql "$QR_SKLAD_RESTORE_DSN" -Atqc "SELECT (SELECT count(*) FROM qr_sklad.products)||':'||(SELECT count(*) FROM qr_sklad.stock_events)||':'||(SELECT count(*) FROM qr_sklad_meta.schema_migrations)")"
+          test "$source_counts" = "$restored_counts"
+          test "$restored_counts" = *":35"
+          echo "Isolated restore drill passed; products/events/migration-ledger counts match."
 
   web-build:
     name: Web typecheck and build
