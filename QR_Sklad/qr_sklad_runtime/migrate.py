@@ -37,13 +37,47 @@ def normalize_migration_sql(source: str) -> str:
     the runner still wraps it. A one-sided pair is rejected.
     """
     lines = source.splitlines()
-    begins = [i for i, line in enumerate(lines) if re.fullmatch(r"\s*BEGIN\s*;\s*", line, re.I)]
-    commits = [i for i, line in enumerate(lines) if re.fullmatch(r"\s*COMMIT\s*;\s*", line, re.I)]
+    begins: list[int] = []
+    commits: list[int] = []
+    dollar_quote: str | None = None
+
+    # Transaction markers inside PostgreSQL dollar-quoted function bodies are
+    # data, not file-level transaction statements. Track those bodies so only
+    # standalone markers at SQL top level are considered.
+    for index, line in enumerate(lines):
+        if dollar_quote is None:
+            if re.fullmatch(r"\s*BEGIN\s*;\s*", line, re.I):
+                begins.append(index)
+            elif re.fullmatch(r"\s*COMMIT\s*;\s*", line, re.I):
+                commits.append(index)
+
+        cursor = 0
+        while cursor < len(line):
+            if dollar_quote is None and line.startswith("--", cursor):
+                break
+            if line.startswith("/*", cursor):
+                end = line.find("*/", cursor + 2)
+                if end < 0:
+                    break
+                cursor = end + 2
+                continue
+            if line[cursor] == "$":
+                match = re.match(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", line[cursor:])
+                if match:
+                    delimiter = match.group(0)
+                    if dollar_quote is None:
+                        dollar_quote = delimiter
+                    elif delimiter == dollar_quote:
+                        dollar_quote = None
+                    cursor += len(delimiter)
+                    continue
+            cursor += 1
+
     if not begins and not commits:
         return source
-    if not begins or not commits or begins[0] >= commits[-1]:
+    if len(begins) != 1 or len(commits) != 1 or begins[0] >= commits[0]:
         raise MigrationError("migration has ambiguous transaction markers")
-    del lines[commits[-1]]
+    del lines[commits[0]]
     del lines[begins[0]]
     return "\n".join(lines) + ("\n" if source.endswith("\n") else "")
 
