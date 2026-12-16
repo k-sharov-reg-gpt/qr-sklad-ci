@@ -1,0 +1,121 @@
+name: QR-Sklad reproducible dependency locks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/qr-sklad-lockfiles.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: qr-sklad-lockfiles-main
+  cancel-in-progress: false
+
+jobs:
+  lock-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: qr_sklad_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d qr_sklad_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      QR_SKLAD_TEST_DSN: postgresql://postgres:postgres@localhost:5432/qr_sklad_test
+      QR_SKLAD_MIGRATION_DSN: postgresql://postgres:postgres@localhost:5432/qr_sklad_test
+      QR_SKLAD_MIGRATION_CONFIRM: APPLY_TO_ISOLATED_DATABASE
+      QR_SKLAD_API_LOGIN_ROLE: qr_sklad_api_login_ci
+      QR_SKLAD_WORKER_LOGIN_ROLE: qr_sklad_worker_login_ci
+      PYTHONPATH: QR_Sklad
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            QR_Sklad/requirements-runtime.txt
+            QR_Sklad/requirements-test.txt
+
+      - name: Install pinned lock generator
+        run: python -m pip install --disable-pip-version-check "pip-tools==7.5.1"
+
+      - name: Generate Python hash-locked dependencies
+        run: |
+          python -m piptools compile --resolver=backtracking --generate-hashes --strip-extras \
+            --output-file QR_Sklad/requirements-runtime.lock QR_Sklad/requirements-runtime.txt
+          python -m piptools compile --resolver=backtracking --generate-hashes --strip-extras \
+            --output-file QR_Sklad/requirements-test.lock QR_Sklad/requirements-test.txt
+
+      - name: Verify Python locks enforce hashes
+        run: |
+          python -m pip install --disable-pip-version-check --dry-run --require-hashes -r QR_Sklad/requirements-runtime.lock
+          python -m pip install --disable-pip-version-check --dry-run --require-hashes -r QR_Sklad/requirements-test.lock
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.14.0"
+
+      - name: Generate npm lockfile
+        working-directory: QR_Sklad/web
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      - name: Install exact npm dependency tree
+        working-directory: QR_Sklad/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Verify frontend build
+        working-directory: QR_Sklad/web
+        run: npm run build
+
+      - name: Install backend from hash lock
+        run: python -m pip install --disable-pip-version-check --require-hashes -r QR_Sklad/requirements-test.lock
+
+      - name: Apply migrations twice to disposable PostgreSQL
+        run: |
+          python -m qr_sklad_runtime.migrate
+          python -m qr_sklad_runtime.migrate
+
+      - name: Create isolated CI login roles
+        run: |
+          PGPASSWORD=postgres psql "$QR_SKLAD_TEST_DSN" -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE qr_sklad_api_login_ci LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+          CREATE ROLE qr_sklad_worker_login_ci LOGIN INHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
+          SQL
+          PGPASSWORD=postgres psql "$QR_SKLAD_TEST_DSN" -v ON_ERROR_STOP=1 \
+            -v api_login_role="$QR_SKLAD_API_LOGIN_ROLE" \
+            -v worker_login_role="$QR_SKLAD_WORKER_LOGIN_ROLE" \
+            -f QR_Sklad/db/operations/least_privilege_roles.sql
+
+      - name: Run Python and PostgreSQL tests
+        run: python -m pytest -q -ra --ignore=QR_Sklad/tests/test_deployment.py QR_Sklad/test_qr_sklad_model.py QR_Sklad/tests
+
+      - name: Compile backend
+        run: python -m compileall -q QR_Sklad/qr_sklad_runtime QR_Sklad/qr_sklad_integrations
+
+      - name: Commit verified lockfiles to public CI mirror
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add QR_Sklad/requirements-runtime.lock QR_Sklad/requirements-test.lock QR_Sklad/web/package-lock.json
+          if git diff --cached --quiet; then
+            echo "Lockfiles are already current."
+          else
+            git commit -m "build(qr-sklad): add reproducible dependency lockfiles"
+            git push
+          fi
