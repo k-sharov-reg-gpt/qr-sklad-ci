@@ -89,3 +89,46 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Build
         run: npm run build
+
+  release-bundle-smoke:
+    name: Exact-SHA staging release bundle validation
+    needs: [backend-postgres16, web-build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and verify allow-listed staging candidate
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          OUTPUT_DIR: ${{ runner.temp }}/qr-sklad-release
+        run: |
+          python QR_Sklad/scripts/build_release_bundle.py \
+            --repo-root . \
+            --expected-sha "$EXPECTED_SHA" \
+            --output-dir "$OUTPUT_DIR"
+          python - "$OUTPUT_DIR" "$EXPECTED_SHA" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+
+          output = pathlib.Path(sys.argv[1])
+          expected_sha = sys.argv[2]
+          manifest_path = output / f"qr-sklad-{expected_sha}.manifest.json"
+          archive_path = output / f"qr-sklad-{expected_sha}.tar.gz"
+          checksum_path = output / f"qr-sklad-{expected_sha}.tar.gz.sha256"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          assert manifest["commit_sha"] == expected_sha
+          assert manifest["release_tier"] == "staging_candidate"
+          assert manifest["production_approval"] is False
+          assert len(manifest["files"]) > 0
+          digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+          expected_digest = checksum_path.read_text(encoding="ascii").split()[0]
+          assert digest == expected_digest == manifest["archive_sha256"]
+          print(f"Validated staging-only bundle: {len(manifest['files'])} files; production approval remains false.")
+          PY
