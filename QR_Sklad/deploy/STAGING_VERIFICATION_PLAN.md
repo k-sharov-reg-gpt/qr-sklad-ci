@@ -61,11 +61,11 @@ A separate manual workflow is available at `.github/workflows/qr-sklad-staging-v
 
 Before using it, a repository/environment administrator must:
 - create GitHub Actions environment `qr-sklad-staging`;
-- enable required reviewer approval and restrict allowed deployment branches to `qr-sklad/postgresql-design-v0.1`;
-- configure environment secrets `QR_SKLAD_STAGING_API_DSN` and `QR_SKLAD_STAGING_WORKER_DSN`, each for its distinct login role and each with explicit `sslmode=verify-full`;
+- enable required reviewer approval and restrict allowed deployment branches to the reviewed candidate branch `integration/qr-sklad-operational-mvp-2026-12-13` (update this allowlist deliberately when the reviewed candidate branch changes);
+- configure environment secrets `QR_SKLAD_STAGING_MIGRATION_DSN`, `QR_SKLAD_STAGING_API_DSN` and `QR_SKLAD_STAGING_WORKER_DSN`; all three must explicitly use `sslmode=verify-full`, with separate migration-owner, API and worker credentials;
 - ensure both DSNs point to the same isolated, non-production PostgreSQL 16 staging endpoint.
 
-An operator then opens Actions → “QR-Sklad staging DB role verification” → Run workflow, selects the feature branch, and checks `confirm_isolated_staging` only after verifying the target is not production. The job uses the protected environment and does not print DSN values. Missing secrets or non-verify-full DSNs fail closed. The workflow performs only the direct, read-only role verifier; it does not perform negative write tests, runtime smoke tests, reviewer sign-off, or other release gates.
+An operator then opens Actions → “QR-Sklad staging DB role verification” → Run workflow, selects the feature branch, and checks `confirm_isolated_staging` only after verifying the target is not production. The job uses the protected environment and does not print DSN values. It first validates all three protected DSNs require `sslmode=verify-full`, then applies the exact checked-out migration set with the dedicated migration-owner DSN, and finally runs the direct API/worker login-role verifier. The verifier itself performs read-only checks. This workflow does not perform negative write tests, API/worker runtime smoke tests, rollback exercises, reviewer sign-off, or other release gates. Running it is a schema-changing staging operation and requires approved, isolated staging secrets and explicit confirmation; it must never target production.
 
 Do not create placeholder secrets or put credentials in workflow inputs, repository files, PR comments or chat. If the environment and secrets are not configured, the staging gate remains blocked.
 
