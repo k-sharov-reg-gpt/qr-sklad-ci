@@ -100,6 +100,8 @@ jobs:
             postgres:16 bash -lc 'bash /work/scripts/restore_drill.sh'
           source_counts="$(psql "$QR_SKLAD_DSN" -Atqc "SELECT (SELECT count(*) FROM qr_sklad.products)||':'||(SELECT count(*) FROM qr_sklad.stock_events)||':'||(SELECT count(*) FROM qr_sklad_meta.schema_migrations)")"
           restored_counts="$(psql "$QR_SKLAD_RESTORE_DSN" -Atqc "SELECT (SELECT count(*) FROM qr_sklad.products)||':'||(SELECT count(*) FROM qr_sklad.stock_events)||':'||(SELECT count(*) FROM qr_sklad_meta.schema_migrations)")"
+          echo "Source counts (products:stock_events:migrations): $source_counts"
+          echo "Restored counts (products:stock_events:migrations): $restored_counts"
           test "$source_counts" = "$restored_counts"
           test "$restored_counts" = *":35"
           echo "Isolated restore drill passed; products/events/migration-ledger counts match."
