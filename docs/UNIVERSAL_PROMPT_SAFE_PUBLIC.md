@@ -4623,3 +4623,10 @@ Local verification completed successfully with the test DSN unset: staging-prefl
 Updated `QR_Sklad/deploy/STAGING_VERIFICATION_PLAN.md` in the isolated worktree to make the direct-login gate explicitly require `pg_auth_members.inherit_option = true` and `pg_auth_members.set_option = true`, aligning the written staging procedure with the provisioning SQL, staging verifier, and auth-worker test assertions.
 
 Final local check after this documentation change: `git diff --check` passed; staging-preflight plus migration-runner tests reported **43 passed in 0.23s** with `QR_SKLAD_TEST_DSN` unset; `py_compile` passed for the staging verifier and PostgreSQL auth-worker test. This remains local code/documentation and unit-test evidence only. No staging direct-login gate, database migration/change, service action, or production verification was performed. The isolated worktree changes remain uncommitted and undeployed.
+
+
+## Standalone staging direct-role verifier workflow prepared — LOCAL/PENDING (2026-12-17)
+
+Created `.github/workflows/qr-sklad-staging-role-verifier-only.yml` in the isolated worktree. It is manually dispatched with an explicit isolated-staging confirmation, uses the protected `qr-sklad-staging` GitHub environment and API/worker secrets, checks both DSNs require `sslmode=verify-full` without printing values, and runs `qr_sklad_runtime.staging_verify` without invoking the migration runner or requiring a migration DSN.
+
+Local validation: `git diff --check` passed and `python3` with PyYAML reported `YAML syntax OK`. `actionlint` is not installed, so GitHub Actions-specific lint remains pending. The workflow has not been pushed or run; staging credentials/endpoints and direct-login verification remain unconfirmed. No database, migration, service, or production action was performed.
