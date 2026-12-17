@@ -4502,3 +4502,23 @@ cd /home/qradmin/Project-Systems && git status --short --branch
 
 ### Принцип доказательности
 Разделять source review, unit tests, CI mirror success, disposable DB tests, staging runtime evidence и production evidence. Не подменять одно другим. Для каждого нового результата сохранять дату, источник/команду, точный outcome, ограничения и следующий blocker. Не раскрывать secrets или private production details в public prompt.
+
+
+## Журнал проверки мигратора — 2026-12-17 (обновление)
+
+### Python test environment
+- На отдельном тестовом checkout подтверждена версия Python 3.12.3; модуль `venv` доступен.
+- Создано изолированное виртуальное окружение вне репозитория. Установлены зависимости строго из `QR_Sklad/requirements-test.lock` командой `pip install --require-hashes`; pip сообщил об успешной установке всех закреплённых пакетов (включая pytest 9.2.0, hypothesis 6.177.0 и psycopg 3.3.10). Это подтверждает установку зависимостей, но не выполнение тестов.
+- Попытка запуска через системный `python` не состоялась: команда отсутствует; использовать interpreter виртуального окружения или `python3`.
+- CI backend workflow использует Python 3.12, lock-файл с `--require-hashes`, а полный набор `QR_Sklad/tests` включает PostgreSQL/API/worker проверки и отдельный шаг применения миграций к disposable CI database. Не запускать полный набор на тестовой машине до подтверждения изолированной DSN/базы и ролей: workflow способен применять миграции.
+
+### Migration tests — предварительный review
+- Прочитаны `QR_Sklad/tests/test_migration_runner.py` и `QR_Sklad/tests/postgres/test_migration_ledger.py`.
+- Unit-файл проверяет нормализацию внешних BEGIN/COMMIT, непрерывную нумерацию 0001–0035, PostgreSQL major/database identity guards и переключение роли migrator → owner с fake connection; по видимому содержимому не требует реального PostgreSQL соединения.
+- PostgreSQL ledger-файл пропускается только если `QR_SKLAD_TEST_DSN` не задан; при наличии DSN читает ledger и проверяет отсутствие доступа у runtime roles. Его ожидания предполагают наличие всех 35 применённых миграций и соответствующих runtime roles — на пустой bootstrap ledger эти проверки не являются подходящим acceptance run.
+- Следующий безопасный шаг: выполнить только `test_migration_runner.py` с `env -u QR_SKLAD_TEST_DSN`, `PYTHONPATH=QR_Sklad` и interpreter из изолированного venv. До получения вывода тесты считать НЕЗАПУЩЕННЫМИ.
+- Не выполнять миграции, полный PostgreSQL suite, установку пакетов в системный Python или изменения базы без отдельного подтверждения disposable environment и плана.
+
+### Evidence boundary
+- Установка pinned test dependencies подтверждена выводом pip пользователя; unit tests пока не подтверждены.
+- PostgreSQL ledger acceptance, runtime integration, staging и production остаются НЕПРОВЕРЕННЫМИ. Не повышать статус до PASS без фактического вывода и точной среды выполнения.
