@@ -4616,3 +4616,10 @@ This is evidence that the deployment guide specifies the intended live-role veri
 In isolated worktree `~/Project-Systems-migrator-test-20261217` at HEAD `5cc7a19`, the least-privilege provisioning SQL now explicitly grants the API and worker login roles membership in their runtime groups with `WITH INHERIT TRUE SET TRUE`. The staging verifier reads `pg_auth_members.inherit_option` and `set_option` and requires exactly the expected direct membership with both options true. The PostgreSQL auth-worker test was updated to assert these membership flags, and unit tests cover expected and unsafe membership-option cases.
 
 Local verification completed successfully with the test DSN unset: staging-preflight and migration-runner tests reported **43 passed in 0.26s**, and `py_compile` passed for the staging verifier and PostgreSQL auth-worker test. These are local code/unit-test results only. No direct API/worker PostgreSQL authentication, staging rollout, migration, database change, or production verification was performed. The isolated worktree changes have not been committed or deployed.
+
+
+## Staging gate documentation aligned with PostgreSQL 16 membership options — LOCAL DOC/TEST MILESTONE (2026-12-17)
+
+Updated `QR_Sklad/deploy/STAGING_VERIFICATION_PLAN.md` in the isolated worktree to make the direct-login gate explicitly require `pg_auth_members.inherit_option = true` and `pg_auth_members.set_option = true`, aligning the written staging procedure with the provisioning SQL, staging verifier, and auth-worker test assertions.
+
+Final local check after this documentation change: `git diff --check` passed; staging-preflight plus migration-runner tests reported **43 passed in 0.23s** with `QR_SKLAD_TEST_DSN` unset; `py_compile` passed for the staging verifier and PostgreSQL auth-worker test. This remains local code/documentation and unit-test evidence only. No staging direct-login gate, database migration/change, service action, or production verification was performed. The isolated worktree changes remain uncommitted and undeployed.
