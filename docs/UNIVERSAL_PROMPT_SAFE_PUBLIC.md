@@ -4602,3 +4602,10 @@ cd /home/qradmin/Project-Systems && git status --short --branch
 - Therefore the test database does not currently demonstrate the runtime API-role configuration, and the actual API DSN/login role is unverified. Do not claim that the conditional direct-SQL risk is exploitable on this host.
 - No database roles, grants, schema objects, application data, services, or migrations were changed during this audit. The only executed database query in this step was read-only against PostgreSQL catalogs.
 - Next safe step: inspect the intended deployment configuration through a secret-safe method to identify the API database login role and verify its membership/SET OPTION. Never print or request the DSN, password, token, or environment secret. Do not install Docker or alter the database merely to complete this audit.
+
+
+## Runtime role verification procedure confirmed in deployment guide — PARTIAL (2026-12-17)
+
+Reviewed `QR_Sklad/deploy/REMOTE_START_GUIDE.md` in the isolated audit worktree. The guide instructs operators to run `db/operations/least_privilege_roles.sql` with separate `api_login_role` and `worker_login_role` psql variables sourced from deployment role-name variables. It then explicitly requires `STAGING_VERIFICATION_PLAN.md`: direct authentication using separate API/worker credentials, role-attribute checks, positive and negative grant checks, and independent verification. It explicitly states that CI `SET ROLE` does not replace direct authentication against staging login roles.
+
+This is evidence that the deployment guide specifies the intended live-role verification; it does not prove the procedure has been executed or passed on the current test host. The test database previously inspected still has no `qr_sklad_api` or `qr_sklad_worker` roles, and the deployed API DSN/login role remains unverified. Next safe step: inspect the staging verification plan and determine whether its assertions cover membership `INHERIT`/`SET` options and direct login behavior. No database, service, or migration changes were made.
