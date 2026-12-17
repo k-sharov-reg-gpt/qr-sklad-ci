@@ -4534,3 +4534,24 @@ cd /home/qradmin/Project-Systems && git status --short --branch
 - `QR_SKLAD_TEST_DSN` явно удалена из окружения на время запуска; тест запускался из изолированного venv, без подключения этого тестового файла к PostgreSQL.
 - Статус: migration runner unit tests — PASS (20/20) на указанном checkout и Python venv. Это не является доказательством успешного применения миграций, PostgreSQL integration, runtime role/ACL acceptance или staging/production readiness.
 - Следующий этап — статический review `migrate.py` и миграций/прав доступа; не запускать миграции или PostgreSQL suite до отдельного подтверждения безопасной disposable DB и согласованного плана.
+
+
+## Статический review migration runner — 2026-12-17
+
+Проверен файл `QR_Sklad/qr_sklad_runtime/migrate.py` из source repo `k-sharov-reg-gpt/Project-Systems`, branch `audit/migrator-owner-role-2026-12-17`, HEAD ранее зафиксирован как `a1b577ac6ec4e8e7de64151c68b314bcf82b8df7`. Просмотрены также unit tests, DBA bootstrap SQL и migration 0001/0030. Это review исходного кода, без запуска runner и без подключения к PostgreSQL.
+
+### Подтверждённые защитные механизмы
+- Runner требует отдельную env-подтверждающую строку и DSN из `QR_SKLAD_MIGRATION_DSN`; без них отказывается запускаться.
+- До SQL проверяет session login/current role, переключается на `qr_sklad_owner`, ограничивает database suffix и PostgreSQL major version 16.
+- Проверяет непрерывность migration filenames и ledger versions, наличие/отсутствие схем и ledger, совпадение checksum для уже применённых файлов.
+- Каждая новая миграция и её ledger row выполняются внутри одного `conn.transaction()`; transaction-scoped advisory lock и повторная проверка версии защищают от параллельных runner процессов.
+- SQL-файлы остаются неизменными; outer transaction markers удаляются из execution copy. Migration 0030 не имеет внешней пары BEGIN/COMMIT, но всё равно выполняется внутри runner transaction.
+
+### Замечания для исправления/усиления до DB acceptance
+1. **Нормализация SQL не является полноценным SQL lexer.** В `normalize_migration_sql()` (примерно строки 33–85) распознавание standalone BEGIN/COMMIT выполняется до полного учёта состояния block comments и обычных quoted strings. Состояние dollar-quoted body отслеживается, но block-comment state между строками не сохраняется. Поэтому строка, похожая на transaction marker внутри многострочного комментария/строкового литерала, может быть ошибочно принята за внешний маркер. Текущие 20 unit tests и проверка существующих миграций покрывают простые outer markers и dollar-quoted function body, но не эти lexical edge cases. Рекомендация: использовать проверенный SQL lexer либо сделать state machine для single/double quotes, dollar quotes, line comments и nested block comments; добавить adversarial unit tests. До этого не считать нормализатор универсально безопасным для произвольных будущих migration SQL.
+2. **Runner не перепроверяет ownership/ACL ledger и application schema.** `_initialize_ledger()` (примерно строки 134–175) проверяет наличие схемы/таблицы, количество объектов и ledger consistency, но не проверяет владельца `qr_sklad`, `qr_sklad_meta` и `schema_migrations`, а также эффективные привилегии/ACL. DBA bootstrap проверяет владельца существующей пустой `qr_sklad` и создаёт metadata schema/table от owner role, однако runner не доказывает, что эти инварианты остались неизменными к моменту запуска. Рекомендация: добавить fail-closed catalog checks для владельцев и критичных ACL до чтения ledger/DDL; тестировать их на disposable PostgreSQL.
+
+### Текущий статус доказательств
+- `test_migration_runner.py`: 20 passed in 0.59s на `qr-sklad-test`, с `QR_SKLAD_TEST_DSN` удалённой из окружения; unit-only результат подтверждён пользователем.
+- Static review: выполнен на уровне runner/bootstrap/выбранных SQL; выявлены два пункта выше. Полный аудит всех 35 SQL migrations, SECURITY DEFINER, grants и runtime actor identity не завершён.
+- Миграции не запускались; PostgreSQL integration, staging и production остаются НЕПРОВЕРЕННЫМИ. Следующий этап — исправить/обсудить два замечания, затем спроектировать disposable PostgreSQL acceptance без доступа к production.
