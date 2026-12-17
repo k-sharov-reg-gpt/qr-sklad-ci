@@ -4522,3 +4522,15 @@ cd /home/qradmin/Project-Systems && git status --short --branch
 ### Evidence boundary
 - Установка pinned test dependencies подтверждена выводом pip пользователя; unit tests пока не подтверждены.
 - PostgreSQL ledger acceptance, runtime integration, staging и production остаются НЕПРОВЕРЕННЫМИ. Не повышать статус до PASS без фактического вывода и точной среды выполнения.
+
+
+## Результат unit-тестов migration runner — 2026-12-17
+
+- На `qr-sklad-test`, checkout `~/Project-Systems`, выполнена команда:
+  ```bash
+  cd ~/Project-Systems && env -u QR_SKLAD_TEST_DSN PYTHONPATH=QR_Sklad ~/qr-sklad-migrator-test-venv/bin/python -m pytest -q -ra QR_Sklad/tests/test_migration_runner.py
+  ```
+- Фактический результат из терминала пользователя: `20 passed in 0.59s`.
+- `QR_SKLAD_TEST_DSN` явно удалена из окружения на время запуска; тест запускался из изолированного venv, без подключения этого тестового файла к PostgreSQL.
+- Статус: migration runner unit tests — PASS (20/20) на указанном checkout и Python venv. Это не является доказательством успешного применения миграций, PostgreSQL integration, runtime role/ACL acceptance или staging/production readiness.
+- Следующий этап — статический review `migrate.py` и миграций/прав доступа; не запускать миграции или PostgreSQL suite до отдельного подтверждения безопасной disposable DB и согласованного плана.
