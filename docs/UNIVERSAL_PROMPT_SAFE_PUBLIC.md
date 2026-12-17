@@ -4566,3 +4566,12 @@ cd /home/qradmin/Project-Systems && git status --short --branch
 - `QR_Sklad/tests/test_migration_runner.py`: добавлены регрессионные тесты для многострочных/вложенных block comments, quoted strings/identifiers, tagged dollar quotes, правильного ownership и каждого ACL drift case.
 - Изменения записаны отдельными последовательными коммитами в audit branch; последние blob SHA: migrate.py `eae488e0deab40e4f0e2dcd173699dfee19ffd6b`, test file `d4d53f152f91dfa3292b42821852e9cee6f38496`. Коммиты кода/тестов: `51719dd29d04df4a5089059450972a5a99fb4fbe`, `4e33167093a2961016016d571125f4f9933e1550`, `af4483b045f232a96a95d106485b86cff97ac038`, `b6aa4e2c76cc96e51e3cfadd9439c9c66219f326`, `5cc7a199bfa7b2c50ff12627542069f549f34b5d`.
 - **Важно:** это кодовый change set, но тесты ещё НЕ ЗАПУЩЕНЫ. PostgreSQL integration не запускались; никакие миграции не применялись. Перед признанием исправлений готовыми требуется локальный unit test run и review результата; затем отдельно проверить SQL catalog query на disposable PostgreSQL 16 с подготовленными ролями/schema/ledger. Не выполнять миграции в текущей тестовой БД без отдельного плана и явного разрешения.
+
+
+## Повторный unit-test запуск после hardening patch — 2026-12-17
+
+- Пользователь повторно запустил на `qr-sklad-test` ту же команду с `env -u QR_SKLAD_TEST_DSN` и изолированным venv.
+- Фактический вывод: `20 passed in 0.21s`.
+- Важно: ожидаемые дополнительные regression cases из последнего change set не появились в результате (количество осталось 20 вместо ожидаемых 35). Это указывает, что локальный checkout на сервере, вероятно, ещё не содержит обновлённый test file/коммиты либо запущен прежний checkout. Не считать новые тесты выполненными и не делать вывод, что hardening patch проверен.
+- Следующий безопасный шаг: проверить локальные `git rev-parse HEAD`, текущую ветку и наличие нового теста `test_normalize_ignores_transaction_markers_inside_block_comments` в локальном файле. Не выполнять pull/reset/checkout и не трогать незакоммиченные пользовательские файлы до просмотра статуса.
+- Статус: текущий локальный test file — PASS 20/20; hardening regression tests — НЕПОДТВЕРЖДЕНЫ; PostgreSQL acceptance — НЕ ВЫПОЛНЕН.
