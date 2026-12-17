@@ -4575,3 +4575,17 @@ cd /home/qradmin/Project-Systems && git status --short --branch
 - Важно: ожидаемые дополнительные regression cases из последнего change set не появились в результате (количество осталось 20 вместо ожидаемых 35). Это указывает, что локальный checkout на сервере, вероятно, ещё не содержит обновлённый test file/коммиты либо запущен прежний checkout. Не считать новые тесты выполненными и не делать вывод, что hardening patch проверен.
 - Следующий безопасный шаг: проверить локальные `git rev-parse HEAD`, текущую ветку и наличие нового теста `test_normalize_ignores_transaction_markers_inside_block_comments` в локальном файле. Не выполнять pull/reset/checkout и не трогать незакоммиченные пользовательские файлы до просмотра статуса.
 - Статус: текущий локальный test file — PASS 20/20; hardening regression tests — НЕПОДТВЕРЖДЕНЫ; PostgreSQL acceptance — НЕ ВЫПОЛНЕН.
+
+
+## Migration runner regression tests — PASS (2026-12-17)
+
+- The test server checkout was initially at stale commit `a1b577ac6ec4e8e7de64151c68b314bcf82b8df7`; its first run of `test_migration_runner.py` reported 20 passed and did not include the newly added tests.
+- Fetched branch `audit/migrator-owner-role-2026-12-17`; remote head was `5cc7a199bfa7b2c50ff12627542069f549f34b5d`, five commits ahead of the original checkout.
+- To preserve pre-existing local modifications and untracked files, created a detached Git worktree at `~/Project-Systems-migrator-test-20261217` on `5cc7a19`. Original working tree was not reset, cleaned, or overwritten.
+- Confirmed the new regression test is present in the isolated worktree.
+- Ran:
+  ```bash
+  cd ~/Project-Systems-migrator-test-20261217 && env -u QR_SKLAD_TEST_DSN PYTHONPATH=QR_Sklad ~/qr-sklad-migrator-test-venv/bin/python -m pytest -q -ra QR_Sklad/tests/test_migration_runner.py
+  ```
+- Exact result: `35 passed in 0.26s`.
+- This was a unit-test-only run with `QR_SKLAD_TEST_DSN` unset. No PostgreSQL connection or application migrations were performed. This result verifies only `QR_Sklad/tests/test_migration_runner.py`, not the full backend suite or a live database migration.
