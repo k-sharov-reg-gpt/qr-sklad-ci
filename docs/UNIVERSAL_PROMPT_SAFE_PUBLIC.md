@@ -4555,3 +4555,14 @@ cd /home/qradmin/Project-Systems && git status --short --branch
 - `test_migration_runner.py`: 20 passed in 0.59s на `qr-sklad-test`, с `QR_SKLAD_TEST_DSN` удалённой из окружения; unit-only результат подтверждён пользователем.
 - Static review: выполнен на уровне runner/bootstrap/выбранных SQL; выявлены два пункта выше. Полный аудит всех 35 SQL migrations, SECURITY DEFINER, grants и runtime actor identity не завершён.
 - Миграции не запускались; PostgreSQL integration, staging и production остаются НЕПРОВЕРЕННЫМИ. Следующий этап — исправить/обсудить два замечания, затем спроектировать disposable PostgreSQL acceptance без доступа к production.
+
+
+## Усиление migration runner — код подготовлен, тесты ожидаются (2026-12-17)
+
+В source repository `k-sharov-reg-gpt/Project-Systems`, branch `audit/migrator-owner-role-2026-12-17`, подготовлены изменения:
+- `QR_Sklad/qr_sklad_runtime/migrate.py`: нормализатор внешних BEGIN/COMMIT заменён на SQL lexical scanner с состояниями single-quoted strings, double-quoted identifiers, tagged dollar-quoted bodies, line comments и вложенных block comments. Маркеры признаются только отдельной строкой в нормальном SQL lexical state.
+- Добавлен fail-closed catalog guard перед чтением ledger: `qr_sklad`, `qr_sklad_meta` и `qr_sklad_meta.schema_migrations` должны принадлежать `qr_sklad_owner`; PUBLIC и `qr_sklad_migrator` не должны иметь прямых ACL grants на эти схемы/ledger. Проверки используют `pg_catalog.aclexplode` с default ACL.
+- `_initialize_ledger()` теперь требует обе схемы и ledger table, выполняет ownership/ACL guard до чтения ledger count.
+- `QR_Sklad/tests/test_migration_runner.py`: добавлены регрессионные тесты для многострочных/вложенных block comments, quoted strings/identifiers, tagged dollar quotes, правильного ownership и каждого ACL drift case.
+- Изменения записаны отдельными последовательными коммитами в audit branch; последние blob SHA: migrate.py `eae488e0deab40e4f0e2dcd173699dfee19ffd6b`, test file `d4d53f152f91dfa3292b42821852e9cee6f38496`. Коммиты кода/тестов: `51719dd29d04df4a5089059450972a5a99fb4fbe`, `4e33167093a2961016016d571125f4f9933e1550`, `af4483b045f232a96a95d106485b86cff97ac038`, `b6aa4e2c76cc96e51e3cfadd9439c9c66219f326`, `5cc7a199bfa7b2c50ff12627542069f549f34b5d`.
+- **Важно:** это кодовый change set, но тесты ещё НЕ ЗАПУЩЕНЫ. PostgreSQL integration не запускались; никакие миграции не применялись. Перед признанием исправлений готовыми требуется локальный unit test run и review результата; затем отдельно проверить SQL catalog query на disposable PostgreSQL 16 с подготовленными ролями/schema/ledger. Не выполнять миграции в текущей тестовой БД без отдельного плана и явного разрешения.
