@@ -4589,3 +4589,16 @@ cd /home/qradmin/Project-Systems && git status --short --branch
   ```
 - Exact result: `35 passed in 0.26s`.
 - This was a unit-test-only run with `QR_SKLAD_TEST_DSN` unset. No PostgreSQL connection or application migrations were performed. This result verifies only `QR_Sklad/tests/test_migration_runner.py`, not the full backend suite or a live database migration.
+
+
+## API actor provenance and test-database runtime-role audit — PARTIAL (2026-12-17)
+
+- Reviewed `QR_Sklad/qr_sklad_runtime/api.py`: authenticated requests call `_auth(environ, ip)`; the handler derives `actor = auth["user_id"]` and idempotency scope from that same authenticated identity. The reviewed handlers perform permission checks through `_require` / `_require_any` before invoking SQL operations.
+- `_auth` requires a Bearer token, hashes it, and looks up a non-revoked, unexpired session joined to an active `app_users` row. The returned `user_id` is taken from the database session row, not from the request body. In the reviewed HTTP path, actor spoofing through a body-supplied user ID was not found.
+- The reviewed SQL functions for stock holds and emergency paper forms accept `p_actor` and check that the user is active. The API role template grants `EXECUTE` on these functions to `qr_sklad_api`; the role is declared `NOLOGIN NOINHERIT`, and an optional LOGIN role is granted membership via the `api_login_role` psql variable.
+- Direct database invocation is a separate trust boundary: if an application LOGIN role can `SET ROLE qr_sklad_api`, a direct SQL caller may be able to supply an arbitrary active `p_actor`, because the reviewed SQL functions do not themselves bind that parameter to the database session identity. This is a conditional risk, not a confirmed exploit or finding about the HTTP API.
+- On test host `qr-sklad-test`, no matching systemd service, ordinary Python/Gunicorn/Uvicorn/UWSGI process, or Docker CLI/container was found in the checks performed. PostgreSQL 16 cluster `16-main` is running.
+- Read-only catalog query against `qr_sklad_test` found only `qr_sklad_migrator` (LOGIN, non-superuser) and `qr_sklad_owner` (NOLOGIN, non-superuser) among the four queried roles. `qr_sklad_migrator` is a member of `qr_sklad_owner` with `INHERIT=false` and `SET=true`. `qr_sklad_api` and `qr_sklad_worker` were absent from that database at the time of the query.
+- Therefore the test database does not currently demonstrate the runtime API-role configuration, and the actual API DSN/login role is unverified. Do not claim that the conditional direct-SQL risk is exploitable on this host.
+- No database roles, grants, schema objects, application data, services, or migrations were changed during this audit. The only executed database query in this step was read-only against PostgreSQL catalogs.
+- Next safe step: inspect the intended deployment configuration through a secret-safe method to identify the API database login role and verify its membership/SET OPTION. Never print or request the DSN, password, token, or environment secret. Do not install Docker or alter the database merely to complete this audit.
